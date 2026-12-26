@@ -1,7 +1,12 @@
---- Built-in extensions (lazy, man, mason, oil, quickfix, fugitive, aerial, trouble).
+--- Built-in extensions for active Neovim plugins.
+local mode_util = require('lua-linha.utils.mode')
 local M = {}
 
 local builtins = {}
+
+local function short_cwd()
+  return vim.fn.fnamemodify(vim.fn.getcwd(), ':~')
+end
 
 builtins.lazy = function()
   local ok, lazy = pcall(require, 'lazy')
@@ -125,6 +130,143 @@ builtins.trouble = function()
     sections = {
       a = { function() return 'Trouble' end },
       z = { 'location' },
+    },
+  }
+end
+
+builtins['neo-tree'] = function()
+  return { filetypes = { 'neo-tree' }, sections = { a = { short_cwd } } }
+end
+
+builtins['nvim-tree'] = function()
+  return { filetypes = { 'NvimTree' }, sections = { a = { short_cwd } } }
+end
+
+builtins.toggleterm = function()
+  return {
+    filetypes = { 'toggleterm' },
+    sections = {
+      a = {
+        function()
+          return 'ToggleTerm #' .. tostring(vim.b.toggle_number or '')
+        end,
+      },
+    },
+  }
+end
+
+builtins['nvim-dap-ui'] = function()
+  return {
+    filetypes = {
+      'dap-repl',
+      'dapui_console',
+      'dapui_watches',
+      'dapui_stacks',
+      'dapui_breakpoints',
+      'dapui_scopes',
+    },
+    sections = { a = { { 'filename', file_status = false } } },
+  }
+end
+
+builtins.fzf = function()
+  local function fzf_picker()
+    local ok, fzf = pcall(require, 'fzf-lua')
+    if not ok then
+      return ''
+    end
+    local info = fzf.get_info()
+    return info and info.fnc and tostring(info.fnc):gsub('"', '') or ''
+  end
+  local function fzf_element()
+    local ok, fzf = pcall(require, 'fzf-lua')
+    if not ok then
+      return ''
+    end
+    local info = fzf.get_info()
+    if info and info.selected and fzf.path and fzf.path.entry_to_file then
+      local entry = fzf.path.entry_to_file(info.selected)
+      return entry and entry.path or ''
+    end
+    return ''
+  end
+  return {
+    filetypes = { 'fzf' },
+    sections = {
+      a = { function() return 'FZF' end },
+      y = { fzf_element },
+      z = { fzf_picker },
+    },
+  }
+end
+
+builtins.overseer = function()
+  return {
+    filetypes = { 'OverseerList' },
+    sections = { a = { function() return 'OverseerList' end } },
+  }
+end
+
+builtins.avante = function()
+  return {
+    filetypes = { 'Avante', 'AvanteInput', 'AvanteSelectedCode', 'AvanteSelectedFiles', 'AvanteTodos' },
+    sections = {
+      a = {
+        function()
+          local ft = vim.bo.filetype
+          if ft == 'Avante' then
+            return 'Output'
+          elseif ft == 'AvanteInput' then
+            return mode_util.get_mode()
+          elseif ft == 'AvanteSelectedCode' then
+            local max_shown = vim.api.nvim_win_get_height(0)
+            local ok, acfg = pcall(require, 'avante.config')
+            if ok and acfg.windows and acfg.windows.sidebar_header and acfg.windows.sidebar_header.enabled then
+              max_shown = max_shown - 1
+            end
+            local n = vim.api.nvim_buf_line_count(0)
+            return string.format('Code Fragment: %s%d lines', max_shown < n and (max_shown .. '/') or '', n)
+          elseif ft == 'AvanteSelectedFiles' then
+            return 'Total Files: ' .. vim.api.nvim_buf_line_count(0)
+          elseif ft == 'AvanteTodos' then
+            local todos = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+            local done = 0
+            for _, line in ipairs(todos) do
+              if line:sub(1, 3) == '[x]' then
+                done = done + 1
+              end
+            end
+            return string.format('Todos: %d/%d', done, #todos)
+          end
+          return ''
+        end,
+      },
+    },
+  }
+end
+
+builtins.assistant = function()
+  local ok, assistant = pcall(require, 'assistant')
+  if not ok then
+    return nil
+  end
+  return {
+    filetypes = {
+      'assistant-panel',
+      'assistant-previewer',
+      'assistant-picker',
+      'assistant-dialog',
+      'assistant-patcher',
+    },
+    sections = {
+      a = { function() return 'Assistant' end },
+      b = { function() return vim.bo.filetype:match('%w+.(%w+)') or '' end },
+      c = {
+        function()
+          local key = vim.bo.filetype:match('%w+.(%w+)')
+          return key and assistant.status()[key] or ''
+        end,
+      },
     },
   }
 end

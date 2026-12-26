@@ -38,16 +38,51 @@ function Component:init(options)
   self.options = options or {}
   self.status = ''
   self.applied_separator = ''
+  self._hl_gen = highlight.generation
   if self.options.color ~= nil then
     self.color_hl = self:create_hl(self.options.color, self.options.component_name or 'comp')
   end
+end
+
+function Component:_sync_hls()
+  if self._hl_gen ~= highlight.generation then
+    self._hl_gen = highlight.generation
+    self._icon_hl = nil
+    if self.hl_cache then
+      self.hl_cache = {}
+    end
+    if self.options.color ~= nil then
+      self.color_hl = self:create_hl(self.options.color, self.options.component_name or 'comp')
+    end
+  end
+end
+
+function Component:has_custom_bg()
+  local c = self.options.color
+  if c == nil then
+    return false
+  end
+  if type(c) == 'string' then
+    return c ~= ''
+  end
+  if type(c) == 'table' then
+    return c.bg ~= nil and c.bg ~= '' and c.bg ~= 'NONE' and c.bg ~= 'none'
+  end
+  if type(c) == 'function' and self.color_hl and self.color_hl.last_has_bg then
+    return true
+  end
+  return false
 end
 
 function Component:create_hl(color, tag)
   return highlight.create_component_highlight_group(color, tag, self.options)
 end
 
+-- Compat: third-party components (e.g. nvim-navic, LazyVim pretty_path) omit `is_focused`.
 function Component:format_hl(hl_handle, is_focused)
+  if is_focused == nil then
+    is_focused = self.is_focused
+  end
   return highlight.component_format_highlight(hl_handle, is_focused)
 end
 
@@ -94,7 +129,10 @@ end
 
 function Component:apply_highlights(default_hl)
   if self.color_hl then
-    self.status = self:format_hl(self.color_hl, self.is_focused) .. self.status .. default_hl
+    local formatted = self:format_hl(self.color_hl, self.is_focused)
+    if formatted ~= '' then
+      self.status = formatted .. self.status .. default_hl
+    end
   end
 end
 
@@ -147,6 +185,7 @@ function Component:draw(default_hl, is_focused)
   self.applied_separator = ''
   self.default_hl = default_hl
   self.is_focused = is_focused
+  self:_sync_hls()
 
   if self.options.cond ~= nil and self.options.cond() ~= true then
     return ''

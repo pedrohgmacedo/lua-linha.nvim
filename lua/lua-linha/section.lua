@@ -46,7 +46,7 @@ function M.draw_section(comps, section_letter, is_focused, global_opts)
         parts[i] = comp_objs[i]:strip_separator()
         strip_prev = false
       end
-      if comp_objs[i].strip_previous_separator or comp_objs[i].options.color ~= nil then
+      if comp_objs[i].strip_previous_separator or comp_objs[i]:has_custom_bg() then
         strip_prev = true
       end
     end
@@ -84,6 +84,8 @@ function M.draw_section(comps, section_letter, is_focused, global_opts)
   return left_sep .. default_hl .. body
 end
 
+-- Compat: `%z{}` / `%Z{}` deferred separator tokens resolve powerline/bubble transitions
+-- between adjacent section/component highlights after concatenation (short-circuits when unused).
 local function resolve_transitions(str, fill_hl)
   if not str:find('%%[Zz]{') then
     return str
@@ -125,8 +127,9 @@ end
 ---@param sections table<string, table[]>
 ---@param is_focused boolean
 ---@param global_opts table
+---@param is_winbar? boolean
 ---@return string
-function M.draw_bar(sections, is_focused, global_opts)
+function M.draw_bar(sections, is_focused, global_opts, is_winbar)
   local rendered = {}
   for _, letter in ipairs(section_order) do
     rendered[letter] = M.draw_section(sections[letter], letter, is_focused, global_opts)
@@ -160,12 +163,19 @@ function M.draw_bar(sections, is_focused, global_opts)
   local right = table.concat(right_parts)
 
   if #left == 0 and #right == 0 then
+    if global_opts.always_divide_middle ~= false and not is_winbar then
+      return fill_hl .. '%='
+    end
     return ''
   end
 
   local line
   if #right == 0 then
-    line = left
+    if global_opts.always_divide_middle ~= false and not is_winbar then
+      line = left .. fill_hl .. '%='
+    else
+      line = left
+    end
   elseif #left == 0 then
     line = fill_hl .. '%=' .. right
   else

@@ -4,6 +4,7 @@ local mode_util = require('lua-linha.utils.mode')
 local utils = require('lua-linha.utils.utils')
 
 local M = {}
+M.generation = 0
 
 local section_fallback = { x = 'c', y = 'b', z = 'a' }
 local all_modes = { 'normal', 'insert', 'visual', 'replace', 'command', 'terminal', 'inactive' }
@@ -150,9 +151,9 @@ local function resolve_theme_color(theme, mode, section)
 end
 
 local function build_auto_theme()
-  local normal = utils.extract_highlight_colors('Normal')
-  local stl = utils.extract_highlight_colors('StatusLine')
-  local stl_nc = utils.extract_highlight_colors('StatusLineNC')
+  local normal = utils.extract_highlight_colors('Normal') or {}
+  local stl = utils.extract_highlight_colors('StatusLine') or {}
+  local stl_nc = utils.extract_highlight_colors('StatusLineNC') or {}
 
   local is_light = vim.go.background == 'light'
   local base_bg = normal.bg or (is_light and '#fafafa' or '#282c34')
@@ -166,10 +167,10 @@ local function build_auto_theme()
   local function pick_accent(groups, fallback)
     for _, grp in ipairs(groups) do
       local c = utils.extract_highlight_colors(grp)
-      if c.fg and c.fg ~= base_fg and c.fg ~= base_bg then
+      if c and c.fg and c.fg ~= base_fg and c.fg ~= base_bg then
         return c.fg
       end
-      if c.bg and c.bg ~= base_bg then
+      if c and c.bg and c.bg ~= base_bg then
         return c.bg
       end
     end
@@ -246,7 +247,7 @@ function M.load_theme(theme_opt, reload)
     end
   end
 
-  for _, prefix in ipairs({ 'lua-linha.themes.', 'lualine.themes.' }) do
+  for _, prefix in ipairs({ 'lualine.themes.', 'lua-linha.themes.' }) do
     local mod = prefix .. name
     if reload then
       package.loaded[mod] = nil
@@ -263,12 +264,13 @@ end
 --- Create `lualine_<section>_<mode>` highlight groups for the active theme.
 ---@param theme table
 function M.create_highlight_groups(theme)
+  M.generation = M.generation + 1
   defined_hls = {}
   transitional_cache = {}
   custom_hl_seq = 0
   active_theme = theme
 
-  local normal_hl = utils.extract_highlight_colors('Normal')
+  local normal_hl = utils.extract_highlight_colors('Normal') or {}
   M.set_hl('lualine_transparent', {
     fg = normal_hl.fg,
     bg = normal_hl.bg,
@@ -394,10 +396,13 @@ function M.component_format_highlight(hl_handle, is_focused)
     return '%#' .. hl_handle .. '#'
   end
   if hl_handle.fn then
+    hl_handle.last_has_bg = false
     local res = hl_handle.fn({ section = hl_handle.section })
     if type(res) == 'string' and res ~= '' then
+      hl_handle.last_has_bg = true
       return '%#' .. res .. '#'
     elseif type(res) == 'table' then
+      hl_handle.last_has_bg = res.bg ~= nil and res.bg ~= '' and res.bg ~= 'NONE' and res.bg ~= 'none'
       local mode = (is_focused == false) and 'inactive' or mode_util.get_mode_suffix():sub(2)
       local fallback_raw = active_theme and resolve_theme_color(active_theme, mode, hl_handle.section) or nil
       local fallback_hl = type(fallback_raw) == 'table' and fallback_raw or nil
@@ -427,8 +432,8 @@ function M.get_transitional_hl(left_hl, right_hl)
   if cached then
     return cached
   end
-  local l = utils.extract_highlight_colors(left_hl)
-  local r = utils.extract_highlight_colors(right_hl)
+  local l = utils.extract_highlight_colors(left_hl) or {}
+  local r = utils.extract_highlight_colors(right_hl) or {}
   local name = 'lualine_transitional_' .. key
   local spec = { nocombine = true }
   if l.bg then

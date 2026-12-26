@@ -44,10 +44,48 @@ local function has_any_components(sec_tbl)
   return false
 end
 
+local function ft_matches_set(ft, set)
+  if not set or not ft or ft == '' then
+    return false
+  end
+  if set[ft] == true then
+    return true
+  end
+  if ft:find('.', 1, true) then
+    for part in ft:gmatch('[^.]+') do
+      if set[part] == true then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function find_extension(ft)
+  if not ft or ft == '' then
+    return nil
+  end
+  local ext = compiled.extensions[ft]
+  if ext then
+    return ext
+  end
+  if ft:find('.', 1, true) then
+    for part in ft:gmatch('[^.]+') do
+      ext = compiled.extensions[part]
+      if ext then
+        return ext
+      end
+    end
+  end
+  return nil
+end
+
 local function should_ignore_focus(win)
   local ig = active_cfg.options.ignore_focus
   if type(ig) == 'function' then
-    return ig(win)
+    return api.nvim_win_call(win, function()
+      return ig(win)
+    end)
   end
   if not api.nvim_win_is_valid(win) then
     return true
@@ -56,7 +94,7 @@ local function should_ignore_focus(win)
     return true
   end
   local ft = vim.bo[api.nvim_win_get_buf(win)].filetype
-  return active_cfg.options.ignore_focus_set and active_cfg.options.ignore_focus_set[ft] == true
+  return ft_matches_set(ft, active_cfg.options.ignore_focus_set)
 end
 
 local function resolve_focused_win()
@@ -86,12 +124,12 @@ local function is_disabled_ft(win, place)
     return false
   end
   local ft = vim.bo[api.nvim_win_get_buf(win)].filetype
-  return df[place][ft] == true
+  return ft_matches_set(ft, df[place])
 end
 
 local function get_sections_for_win(win, is_focused, place)
   local ft = vim.bo[api.nvim_win_get_buf(win)].filetype
-  local ext = compiled.extensions[ft]
+  local ext = find_extension(ft)
   if place == 'statusline' then
     if ext then
       if is_focused and ext.sections then
@@ -109,6 +147,8 @@ local function get_sections_for_win(win, is_focused, place)
         return ext.winbar
       elseif not is_focused and ext.inactive_winbar then
         return ext.inactive_winbar
+      elseif ext.winbar then
+        return ext.winbar
       end
     end
     return is_focused and compiled.winbar or compiled.inactive_winbar
@@ -116,19 +156,25 @@ local function get_sections_for_win(win, is_focused, place)
   return compiled.tabline
 end
 
----@return string
-function M.statusline()
+---@param focused? boolean
+---@return string?
+function M.statusline(focused)
   if not active_cfg or hidden.statusline then
     return ''
   end
   local win = api.nvim_get_current_win()
   if is_disabled_ft(win, 'statusline') then
-    return ''
+    return nil
   end
-  local focused_win = vim.g.actual_curwin or win
-  local is_focused = active_cfg.options.globalstatus or (tonumber(focused_win) == win)
+  local is_focused
+  if focused ~= nil then
+    is_focused = focused
+  else
+    local focused_win = vim.g.actual_curwin or win
+    is_focused = active_cfg.options.globalstatus or (tonumber(focused_win) == win)
+  end
   local secs = get_sections_for_win(win, is_focused, 'statusline')
-  return section.draw_bar(secs, is_focused, active_cfg.options)
+  return section.draw_bar(secs, is_focused, active_cfg.options, false)
 end
 
 ---@return string
@@ -136,22 +182,28 @@ function M.tabline()
   if not active_cfg or hidden.tabline then
     return ''
   end
-  return section.draw_bar(compiled.tabline, true, active_cfg.options)
+  return section.draw_bar(compiled.tabline, true, active_cfg.options, false)
 end
 
----@return string
-function M.winbar()
+---@param focused? boolean
+---@return string?
+function M.winbar(focused)
   if not active_cfg or hidden.winbar then
     return ''
   end
   local win = api.nvim_get_current_win()
   if is_disabled_ft(win, 'winbar') or api.nvim_win_get_height(win) <= 1 then
-    return ''
+    return nil
   end
-  local focused_win = vim.g.actual_curwin or win
-  local is_focused = tonumber(focused_win) == win
+  local is_focused
+  if focused ~= nil then
+    is_focused = focused
+  else
+    local focused_win = vim.g.actual_curwin or win
+    is_focused = tonumber(focused_win) == win
+  end
   local secs = get_sections_for_win(win, is_focused, 'winbar')
-  return section.draw_bar(secs, is_focused, active_cfg.options)
+  return section.draw_bar(secs, is_focused, active_cfg.options, true)
 end
 
 local function refresh_statusline(force)
@@ -169,7 +221,7 @@ local function refresh_statusline(force)
   if active_cfg.options.globalstatus then
     if api.nvim_win_is_valid(focused_win) then
       local str = api.nvim_win_call(focused_win, M.statusline)
-      if force or last_stl.global ~= str then
+      if str ~= nil and (force or last_stl.global ~= str) then
         last_stl.global = str
         vim.go.statusline = str
       end
@@ -178,7 +230,12 @@ local function refresh_statusline(force)
     for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
       if api.nvim_win_is_valid(win) and api.nvim_win_get_config(win).relative == '' then
         local str = api.nvim_win_call(win, M.statusline)
-        if force or last_stl[win] ~= str then
+        if str == nil then
+          if last_stl[win] ~= nil then
+            last_stl[win] = nil
+            vim.wo[win].statusline = ''
+          end
+        elseif force or last_stl[win] ~= str then
           last_stl[win] = str
           vim.wo[win].statusline = str
         end
@@ -214,7 +271,12 @@ local function refresh_winbar(force)
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
     if api.nvim_win_is_valid(win) and api.nvim_win_get_config(win).relative == '' then
       local str = api.nvim_win_call(win, M.winbar)
-      if force or last_wb[win] ~= str then
+      if str == nil then
+        if last_wb[win] ~= nil then
+          last_wb[win] = nil
+          vim.wo[win].winbar = ''
+        end
+      elseif force or last_wb[win] ~= str then
         last_wb[win] = str
         vim.wo[win].winbar = str
       end
@@ -503,10 +565,16 @@ local function setup_autocmds()
       'TabClosed',
       'TabEnter',
       'TabLeave',
+      'BufAdd',
+      'BufDelete',
+      'BufWipeout',
       'BufEnter',
       'BufWinEnter',
       'BufWritePost',
       'BufFilePost',
+      'WinEnter',
+      'WinNew',
+      'WinClosed',
       'FileType',
       'VimResized',
     }, {

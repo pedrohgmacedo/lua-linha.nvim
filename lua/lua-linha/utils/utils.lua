@@ -23,40 +23,64 @@ function M.int_to_hex(num)
   return string.format('#%06x', num)
 end
 
---- Extract fg/bg/sp/reverse/ctermfg/ctermbg from a highlight group via nvim_get_hl.
+--- Extract fg/bg/sp/gui attributes from a highlight group via nvim_get_hl.
 ---@param color_group string
----@param scope? 'fg'|'bg'|'sp'
+---@param scope? string
 ---@return any
 function M.extract_highlight_colors(color_group, scope)
   if type(color_group) ~= 'string' or color_group == '' then
-    return scope and nil or {}
+    return nil
   end
   local ok, hl = pcall(api.nvim_get_hl, 0, { name = color_group, link = false })
   if not ok or type(hl) ~= 'table' or next(hl) == nil then
-    return scope and nil or {}
-  end
-  local fg = M.int_to_hex(hl.fg)
-  local bg = M.int_to_hex(hl.bg)
-  local sp = M.int_to_hex(hl.sp)
-  if hl.reverse then
-    fg, bg = bg, fg
+    return nil
   end
   local res = {
-    fg = fg,
-    bg = bg,
-    sp = sp,
+    fg = M.int_to_hex(hl.fg),
+    bg = M.int_to_hex(hl.bg),
+    sp = M.int_to_hex(hl.sp),
     ctermfg = hl.ctermfg,
     ctermbg = hl.ctermbg,
     bold = hl.bold,
     italic = hl.italic,
     underline = hl.underline,
     undercurl = hl.undercurl,
+    strikethrough = hl.strikethrough,
     reverse = hl.reverse,
   }
   if scope then
     return res[scope]
   end
   return res
+end
+
+--- Compat: used by third-party components (e.g. nvim-navic, overseer.nvim) and built-in diff highlights.
+--- Extract a color attribute from the first matching highlight group in `hllist` (handles `reverse`).
+---@param color_part string|string[]
+---@param hllist string[]
+---@param default? string
+---@return string?
+function M.extract_color_from_hllist(color_part, hllist, default)
+  local parts = type(color_part) == 'table' and color_part or { color_part }
+  for _, hl_name in ipairs(hllist) do
+    local hl = M.extract_highlight_colors(hl_name)
+    if hl then
+      for _, part in ipairs(parts) do
+        local key = part
+        if hl.reverse then
+          if part == 'fg' then
+            key = 'bg'
+          elseif part == 'bg' then
+            key = 'fg'
+          end
+        end
+        if hl[key] then
+          return hl[key]
+        end
+      end
+    end
+  end
+  return default
 end
 
 ---@param path string

@@ -25,8 +25,8 @@ local function assert_match(actual, pat, msg)
   end
 end
 
-local function eval_stl(str)
-  return api.nvim_eval_statusline(str, { highlights = true })
+local function eval_stl(str, maxwidth)
+  return api.nvim_eval_statusline(str, { highlights = true, maxwidth = maxwidth or 160 })
 end
 
 io.write('lua-linha.nvim test suite\n')
@@ -324,6 +324,235 @@ test('hide/unhide and require("lua-linha") == require("lualine") shim', function
   assert_eq(vim.go.laststatus, 0, 'statusline hidden (laststatus=0)')
   linha.hide({ place = { 'statusline' }, unhide = true })
   assert_eq(vim.go.laststatus, 3, 'statusline restored (laststatus=3)')
+end)
+
+-- 11. Component fn(self), diff.source, fg-only separator preservation, and modern extensions
+test('fn(self), diff.source, branch b:gitsigns_head, fg-only color, and extensions', function()
+  local saw_self = false
+  vim.b.gitsigns_head = 'feat/fast-scroll'
+  require('lualine').setup({
+    options = {
+      theme = 'auto',
+      globalstatus = true,
+      component_separators = { left = '', right = '' },
+      section_separators = { left = '', right = '' },
+      disabled_filetypes = { statusline = { 'dashboard', 'alpha' } },
+    },
+    sections = {
+      lualine_a = { 'mode' },
+      lualine_b = { 'branch' },
+      lualine_c = {
+        {
+          function(self)
+            saw_self = (type(self) == 'table' and type(self.create_hl) == 'function')
+            self.hl_cache = self.hl_cache or {}
+            local hl = self.hl_cache.Bold
+            if not hl then
+              hl = self:create_hl({ fg = '#ffcc00', gui = 'bold' }, 'LV_Bold')
+              self.hl_cache.Bold = hl
+            end
+            return self:format_hl(hl) .. 'pretty/path.lua' .. self:get_default_hl()
+          end,
+        },
+      },
+      lualine_x = {
+        {
+          function()
+            return 'fg_only'
+          end,
+          color = { fg = '#ff8800' },
+        },
+        {
+          'diff',
+          symbols = { added = '+', modified = '~', removed = '-' },
+          source = function()
+            return { added = 3, modified = 2, removed = 1 }
+          end,
+        },
+      },
+      lualine_y = { 'progress' },
+      lualine_z = { 'location' },
+    },
+    extensions = { 'neo-tree', 'lazy', 'fzf', 'nvim-tree', 'toggleterm', 'nvim-dap-ui', 'overseer', 'avante' },
+  })
+
+  assert_eq(saw_self, true, 'function component receives self')
+  local ev = eval_stl(vim.go.statusline)
+  assert_match(ev.str, 'feat/fast%-scroll', 'branch reads b:gitsigns_head')
+  assert_match(ev.str, 'pretty/path%.lua', 'fn(self) output rendered')
+  assert_match(ev.str, '%+3 ~2 %-1', 'diff.source rendered')
+  assert_match(ev.str, 'fg_only ', 'fg-only color preserves component separator')
+  vim.b.gitsigns_head = nil
+end)
+
+-- 12. Raw %= centering, vim var/option components, vim eval functions, bare custom class, and encoding show_bomb
+test('%= centering, vim var/option, vim eval func, custom class, and encoding show_bomb', function()
+  vim.g.linha_test_dict = { nested = 'hello_dict' }
+  vim.cmd([[
+    function! LuaLinhaTestVimFn() abort
+      return 'from_vim_fn'
+    endfunction
+  ]])
+
+  local CustomComp = require('lualine.component'):extend()
+  function CustomComp:update_status()
+    return 'custom_cls'
+  end
+
+  require('lualine').setup({
+    options = { globalstatus = true, section_separators = '', component_separators = { left = '', right = '' } },
+    sections = {
+      lualine_a = { 'g:linha_test_dict.nested' },
+      lualine_b = { 'wo:number', CustomComp },
+      lualine_c = { '%=', 'LuaLinhaTestVimFn' },
+      lualine_x = { { 'encoding', show_bomb = true } },
+    },
+  })
+
+  vim.wo.number = true
+  vim.bo.bomb = true
+  vim.bo.fileencoding = 'utf-8'
+  require('lualine').refresh({ force = true })
+
+  assert_match(vim.go.statusline, '%%=', 'raw %= is not escaped')
+  if vim.go.statusline:find('%%=.*.*from_vim_fn') then
+    error('%= should not emit a stray component separator: ' .. vim.go.statusline)
+  end
+  local ev = eval_stl(vim.go.statusline)
+  assert_match(ev.str, 'hello_dict', 'nested g:var rendered')
+  assert_match(ev.str, 'true', 'wo:number rendered')
+  assert_match(ev.str, 'custom_cls', 'bare custom Component subclass rendered')
+  assert_match(ev.str, 'from_vim_fn', 'vim function evaluated')
+  assert_match(ev.str, 'utf%-8 %[BOM%]', 'encoding show_bomb rendered')
+
+  vim.bo.bomb = false
+  vim.cmd('delfunction LuaLinhaTestVimFn')
+  vim.g.linha_test_dict = nil
+end)
+
+-- 13. always_divide_middle, compound filetypes, and disabled_filetypes
+test('always_divide_middle, compound filetypes, and disabled_filetypes', function()
+  require('lualine').setup({
+    options = {
+      globalstatus = true,
+      always_divide_middle = true,
+      section_separators = '',
+      component_separators = '',
+      disabled_filetypes = { statusline = { 'java' } },
+    },
+    sections = {
+      lualine_a = { 'mode' },
+      lualine_b = {},
+      lualine_c = {},
+      lualine_x = {},
+      lualine_y = {},
+      lualine_z = {},
+    },
+    extensions = {
+      {
+        filetypes = { 'special_ft' },
+        sections = { lualine_a = { function() return 'EXT_OK' end } },
+      },
+    },
+  })
+  assert_match(vim.go.statusline, '%%=', 'always_divide_middle=true appends %= when right side empty')
+
+  local buf = api.nvim_create_buf(false, true)
+  api.nvim_set_current_buf(buf)
+  vim.bo[buf].filetype = 'lua.java'
+  assert_eq(require('lualine').statusline(), nil, 'compound filetype disabled_filetypes returns nil')
+
+  vim.bo[buf].filetype = 'lua.special_ft'
+  local ext_stl = require('lualine').statusline()
+  assert_match(eval_stl(ext_stl).str, 'EXT_OK', 'compound filetype matches extension')
+
+  require('lualine').setup({
+    options = { globalstatus = true, always_divide_middle = false, section_separators = '', component_separators = '' },
+    sections = {
+      lualine_a = { 'mode' },
+      lualine_b = {},
+      lualine_c = {},
+      lualine_x = {},
+      lualine_y = {},
+      lualine_z = {},
+    },
+  })
+  if vim.go.statusline:find('%%=') then
+    error('always_divide_middle=false should omit %= when right side empty: ' .. vim.go.statusline)
+  end
+end)
+
+-- 14. Buffers (modes 0..4) & Windows components
+test('buffers and windows components render cleanly', function()
+  local b1 = api.nvim_create_buf(true, false)
+  api.nvim_buf_set_name(b1, '/tmp/buf_one.lua')
+  local b2 = api.nvim_create_buf(true, false)
+  api.nvim_buf_set_name(b2, '/tmp/buf_two.lua')
+  api.nvim_set_current_buf(b1)
+  api.nvim_set_current_buf(b2)
+
+  require('lualine').setup({
+    options = { globalstatus = true, icons_enabled = false, section_separators = '', component_separators = '' },
+    tabline = {
+      lualine_a = { { 'buffers', mode = 4, max_length = 200 } },
+      lualine_z = { { 'windows', mode = 2, max_length = 200 } },
+    },
+  })
+  require('lualine').refresh({ place = { 'tabline' }, force = true })
+  local tal = eval_stl(vim.go.tabline).str
+  assert_match(tal, 'buf_two%.lua', 'buffers shows active buffer name')
+  assert_match(tal, tostring(b2), 'buffers mode=4 shows bufnr')
+  assert_match(tal, '1 buf_two%.lua', 'windows mode=2 shows winnr + name')
+end)
+
+-- 15. Diagnostics custom sources & diagnostics_color + ColorScheme reload of custom colors
+test('diagnostics custom sources/colors and ColorScheme reloads component hls', function()
+  require('lualine').setup({
+    options = { globalstatus = true, section_separators = '', component_separators = '' },
+    sections = {
+      lualine_a = {
+        {
+          'diagnostics',
+          sources = {
+            function()
+              return { error = 2, warn = 0, info = 5, hint = 0 }
+            end,
+          },
+          diagnostics_color = {
+            error = { fg = '#ff0000' },
+            info = { fg = '#00aaff' },
+          },
+        },
+      },
+      lualine_c = {
+        {
+          function()
+            return 'custom_colored'
+          end,
+          color = { fg = '#123456' },
+        },
+      },
+    },
+  })
+  local ev = eval_stl(vim.go.statusline)
+  assert_match(ev.str, 'E:2', 'custom diagnostics error')
+  assert_match(ev.str, 'I:5', 'custom diagnostics info')
+  assert_match(ev.str, 'custom_colored', 'custom colored component rendered')
+
+  -- Trigger ColorScheme and ensure custom component hl is recreated cleanly.
+  api.nvim_exec_autocmds('ColorScheme', { modeline = false })
+  local ev2 = eval_stl(vim.go.statusline)
+  assert_match(ev2.str, 'custom_colored', 'custom colored component survives ColorScheme')
+end)
+
+-- 16. utils.extract_color_from_hllist
+test('lualine.utils.utils exposes extract_color_from_hllist', function()
+  local utils = require('lualine.utils.utils')
+  vim.cmd('hi LuaLinhaTestRev guifg=#112233 guibg=#445566 gui=reverse')
+  assert_eq(utils.extract_highlight_colors('LuaLinhaTestRev', 'fg'), '#112233', 'extract_highlight_colors preserves fg')
+  assert_eq(utils.extract_color_from_hllist('fg', { 'LuaLinhaTestRev' }, '#000000'), '#445566', 'reverse swaps fg->bg')
+  assert_eq(utils.extract_color_from_hllist('fg', { 'NonExistentHl' }, '#abcdef'), '#abcdef', 'fallback default')
+  vim.cmd('hi clear LuaLinhaTestRev')
 end)
 
 io.write(string.format('\nResult: %d passed, %d failed\n', passed, failed))
