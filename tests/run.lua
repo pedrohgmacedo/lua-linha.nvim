@@ -328,6 +328,9 @@ end)
 
 -- 11. Component fn(self), diff.source, fg-only separator preservation, and modern extensions
 test('fn(self), diff.source, branch b:gitsigns_head, fg-only color, and extensions', function()
+  local lr = require('lualine_require')
+  assert_eq(lr.require, require, 'lualine_require.require defaults to Lua require')
+  assert_eq(type(lr.lazy_require), 'function', 'lualine_require.lazy_require exists')
   local saw_self = false
   vim.b.gitsigns_head = 'feat/fast-scroll'
   require('lualine').setup({

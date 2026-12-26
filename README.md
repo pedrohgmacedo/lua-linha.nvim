@@ -16,7 +16,7 @@ Upstream `lualine.nvim` runs a permanent 16 ms polling timer (`62.5×/sec` even 
 
 ## Intentional differences from `lualine.nvim`
 
-- **Neovim 0.13+ only:** drops pre-0.13 diagnostic/LSP shims, Vim-era extensions (`nerdtree`, `mundo`, `ctrlspace`, `fern`, `chadtree`, `symbols-outline`), `loadstring` Lua-string evaluation, and upstream's `lualine_require` wrapper.
+- **Neovim 0.13+ only:** drops pre-0.13 diagnostic/LSP shims, Vim-era extensions (`nerdtree`, `mundo`, `ctrlspace`, `fern`, `chadtree`, `symbols-outline`), and `loadstring` Lua-string evaluation.
 - **Strictly event-driven (zero polling, zero Normal-mode `CursorMoved`):** `refresh` timer intervals are ignored. Components that rely on idle timers or cursor movement (clocks, cursor-following breadcrumbs, async indicators that never call `require("lualine").refresh()`) will only update on Neovim events or an explicit `refresh()`.
 - **C-native `location` & `progress`:** always emitted as `%3l:%-2c` and `%3P` rather than evaluated in Lua on `CursorMoved`.
 - **Zero-subprocess `diff`:** reads `b:gitsigns_status_dict`, `b:minidiff_summary`, or a custom `source` function (does not spawn `git diff` subprocesses).
