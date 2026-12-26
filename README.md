@@ -24,6 +24,7 @@ vim.pack.add({
   "https://github.com/pedrohgmacedo/lua-linha.nvim",
 })
 
+-- require("lualine").setup({ -- also works
 require("lua-linha").setup({
   -- accepts lualine_a..z, lua_linha_a..z, or a..z section keys
 })
