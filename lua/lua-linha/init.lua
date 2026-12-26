@@ -362,17 +362,25 @@ local function setup_autocmds()
 
   augroup = api.nvim_create_augroup('LuaLinha', { clear = true })
 
+  local function reload_theme()
+    local theme = highlight.load_theme(active_cfg.options.theme, true)
+    highlight.create_highlight_groups(theme)
+    components.invalidate_hl_caches()
+    last_stl = {}
+    last_wb = {}
+    last_tal = nil
+    M.refresh({ force = true })
+  end
+
   api.nvim_create_autocmd('ColorScheme', {
     group = augroup,
-    callback = function()
-      local theme = highlight.load_theme(active_cfg.options.theme, true)
-      highlight.create_highlight_groups(theme)
-      components.invalidate_hl_caches()
-      last_stl = {}
-      last_wb = {}
-      last_tal = nil
-      M.refresh({ force = true })
-    end,
+    callback = reload_theme,
+  })
+
+  api.nvim_create_autocmd('OptionSet', {
+    group = augroup,
+    pattern = 'background',
+    callback = reload_theme,
   })
 
   local has_stl = has_any_components(compiled.sections) or has_any_components(compiled.inactive_sections)
@@ -451,7 +459,7 @@ local function setup_autocmds()
 
     api.nvim_create_autocmd('OptionSet', {
       group = augroup,
-      pattern = { 'readonly', 'modifiable', 'modified', 'fileencoding', 'fileformat', 'filetype', 'background' },
+      pattern = { 'readonly', 'modifiable', 'modified', 'fileencoding', 'fileformat', 'filetype' },
       callback = function()
         if has_stl then
           refresh_statusline(false)

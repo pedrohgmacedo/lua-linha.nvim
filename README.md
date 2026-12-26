@@ -17,7 +17,7 @@ Upstream `lualine.nvim` runs a permanent 16 ms polling timer (`62.5×/sec` even 
 ## Intentional differences from `lualine.nvim`
 
 - **Neovim 0.13+ only:** drops pre-0.13 diagnostic/LSP shims, Vim-era extensions (`nerdtree`, `mundo`, `ctrlspace`, `fern`, `chadtree`, `symbols-outline`), and `loadstring` Lua-string evaluation.
-- **Strictly event-driven (zero polling, zero Normal-mode `CursorMoved`):** `refresh` timer intervals are ignored. Components that rely on idle timers or cursor movement (clocks, cursor-following breadcrumbs, async indicators that never call `require("lualine").refresh()`) will only update on Neovim events or an explicit `refresh()`.
+- **Strictly event-driven (zero polling, zero Normal-mode `CursorMoved`):** `refresh` timer intervals are ignored. Components that rely on idle timers or cursor movement (clocks, cursor-following breadcrumbs, async indicators that never call `require("lualine").refresh()`) will only update on Neovim events or an explicit `refresh()`. Because `&statusline` holds a pre-rendered static string, custom autocmds calling `vim.cmd.redrawstatus()` only repaint the cached string—call `require("lualine").refresh({ place = { "statusline" } })` instead.
 - **C-native `location` & `progress`:** always emitted as `%3l:%-2c` and `%3P` rather than evaluated in Lua on `CursorMoved`.
 - **Zero-subprocess `diff`:** reads `b:gitsigns_status_dict`, `b:minidiff_summary`, or a custom `source` function (does not spawn `git diff` subprocesses).
 - **Themes:** ships `'auto'` and loads any colorscheme's `lua/lualine/themes/<name>.lua` (external themes take precedence); does not bundle upstream's 40+ static theme files.

@@ -227,26 +227,10 @@ local function build_auto_theme()
   }
 end
 
---- Load a theme by name, table, or 'auto'.
---- Searches `lua-linha.themes.<name>` first, then `lualine.themes.<name>`.
----@param theme_opt string|table
----@param reload? boolean
----@return table
-function M.load_theme(theme_opt, reload)
-  if type(theme_opt) == 'table' then
-    return theme_opt
+local function try_require_theme(name, reload)
+  if type(name) ~= 'string' or name == '' or name == 'auto' then
+    return nil
   end
-
-  local name = theme_opt
-  if name == nil or name == 'auto' then
-    local cs = vim.g.colors_name
-    if type(cs) == 'string' and cs ~= '' then
-      name = vim.startswith(cs, 'base16') and 'base16' or cs
-    else
-      return build_auto_theme()
-    end
-  end
-
   for _, prefix in ipairs({ 'lualine.themes.', 'lua-linha.themes.' }) do
     local mod = prefix .. name
     if reload then
@@ -255,6 +239,44 @@ function M.load_theme(theme_opt, reload)
     local ok, theme = pcall(require, mod)
     if ok and type(theme) == 'table' then
       return theme
+    end
+  end
+  return nil
+end
+
+--- Load a theme by name, table, function, or 'auto'.
+--- Searches `lualine.themes.<name>` first (external colorscheme themes), then `lua-linha.themes.<name>`.
+---@param theme_opt string|table|function|nil
+---@param reload? boolean
+---@return table
+function M.load_theme(theme_opt, reload)
+  if type(theme_opt) == 'function' then
+    local ok, dynamic = pcall(theme_opt)
+    if ok then
+      theme_opt = dynamic
+    else
+      theme_opt = 'auto'
+    end
+  end
+
+  if type(theme_opt) == 'table' then
+    return theme_opt
+  end
+
+  if type(theme_opt) == 'string' and theme_opt ~= '' and theme_opt ~= 'auto' then
+    local found = try_require_theme(theme_opt, reload)
+    if found then
+      return found
+    end
+  end
+
+  -- Fall back to 'auto': try active colorscheme's theme before synthesizing one.
+  local cs = vim.g.colors_name
+  if type(cs) == 'string' and cs ~= '' then
+    local cs_name = vim.startswith(cs, 'base16') and 'base16' or cs
+    local found = try_require_theme(cs_name, reload)
+    if found then
+      return found
     end
   end
 

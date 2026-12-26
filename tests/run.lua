@@ -558,6 +558,54 @@ test('lualine.utils.utils exposes extract_color_from_hllist', function()
   vim.cmd('hi clear LuaLinhaTestRev')
 end)
 
+-- 17. Function theme, require('lualine.themes.auto'), colors_name fallback, and :set background reload
+test('function theme, lualine.themes.auto, colors_name fallback, and background reload', function()
+  local hl = require('lua-linha.highlight')
+
+  -- require('lualine.themes.auto') returns a mutable deep copy
+  package.loaded['lualine.themes.auto'] = nil
+  local auto = require('lualine.themes.auto')
+  assert_eq(type(auto.normal), 'table', 'lualine.themes.auto has normal section')
+  auto.normal.c.bg = 'NONE'
+  package.loaded['lualine.themes.auto'] = nil
+  local auto2 = require('lualine.themes.auto')
+  assert_eq(auto2.normal.c.bg ~= 'NONE', true, 'mutating lualine.themes.auto does not leak across reloads')
+
+  -- Named theme miss falls back to vim.g.colors_name theme before synthetic auto
+  local prev_cs = vim.g.colors_name
+  package.loaded['lualine.themes.linha_mock_cs'] = {
+    normal = { a = { fg = '#010203', bg = '#040506' }, b = { fg = '#010203', bg = '#040506' }, c = { fg = '#010203', bg = '#040506' } },
+  }
+  vim.g.colors_name = 'linha_mock_cs'
+  local fb_theme = hl.load_theme('nonexistent_theme_xyz', false)
+  assert_eq(fb_theme.normal.a.bg, '#040506', 'missing named theme falls back to colors_name theme')
+  package.loaded['lualine.themes.linha_mock_cs'] = nil
+  vim.g.colors_name = prev_cs
+
+  -- Function theme works in setup() and reloads on :set background=...
+  local theme_calls = 0
+  local prev_bg = vim.o.background
+  require('lualine').setup({
+    options = {
+      globalstatus = true,
+      theme = function()
+        theme_calls = theme_calls + 1
+        local bg = vim.o.background == 'light' and '#eeeeee' or '#111111'
+        return {
+          normal = { a = { fg = '#ffffff', bg = bg }, b = { fg = '#ffffff', bg = bg }, c = { fg = '#ffffff', bg = bg } },
+        }
+      end,
+    },
+  })
+  assert_eq(theme_calls, 1, 'function theme called on setup')
+  local toggled = prev_bg == 'dark' and 'light' or 'dark'
+  vim.o.background = toggled
+  assert_eq(theme_calls >= 2, true, ':set background reloads function theme')
+  local expected_bg = toggled == 'light' and '#eeeeee' or '#111111'
+  assert_eq(hl.get_lualine_hl('lualine_a_normal').bg, expected_bg, 'background toggle updates lualine_a_normal bg')
+  vim.o.background = prev_bg
+end)
+
 io.write(string.format('\nResult: %d passed, %d failed\n', passed, failed))
 if failed > 0 then
   vim.cmd('cq 1')
