@@ -34,3 +34,7 @@ require("lua-linha").setup({
 ```sh
 make test
 ```
+
+## License
+
+MIT License — see [LICENSE](LICENSE). Inspired by and API/theme-compatible with [nvim-lualine/lualine.nvim](https://github.com/nvim-lualine/lualine.nvim) (MIT).

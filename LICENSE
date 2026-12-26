@@ -1,9 +1,7 @@
 MIT License
 
-lua-linha.nvim — Zero-timer, event-driven drop-in replacement for lualine.nvim.
-
-Inspired by and API/theme-compatible with https://github.com/nvim-lualine/lualine.nvim
-(MIT License, Copyright (c) 2020 hoob3rt and lualine.nvim contributors).
+Copyright (c) 2026 Pedro Macedo
+Copyright (c) 2020 hoob3rt
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
