@@ -4,7 +4,6 @@ local cfg_mod = require('lua-linha.config')
 local highlight = require('lua-linha.highlight')
 local components = require('lua-linha.components')
 local section = require('lua-linha.section')
-local extensions_mod = require('lua-linha.extensions')
 local mode_util = require('lua-linha.utils.mode')
 
 local M = {}
@@ -23,10 +22,13 @@ local features = {}
 local augroup = nil
 local visual_augroup = nil
 local search_timer = nil
+local lsp_timer = nil
+local lsp_pending = false
 local last_hlsearch = 0
 
 local hidden = { statusline = false, tabline = false, winbar = false }
 local last_focus = {} ---@type table<integer, integer>
+local last_rendered_focus = {} ---@type table<integer, integer>
 local last_stl = {} ---@type table<integer|string, string>
 local last_wb = {} ---@type table<integer, string>
 local last_tal = nil ---@type string?
@@ -206,7 +208,29 @@ function M.winbar(focused)
   return section.draw_bar(secs, is_focused, active_cfg.options, true)
 end
 
-local function refresh_statusline(force)
+local function target_wins_for_scope(scope)
+  if not scope then
+    return api.nvim_tabpage_list_wins(0)
+  end
+  if scope.win then
+    return { scope.win }
+  end
+  if scope.wins then
+    return scope.wins
+  end
+  if scope.buf then
+    local matched = {}
+    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+      if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == scope.buf then
+        matched[#matched + 1] = win
+      end
+    end
+    return matched
+  end
+  return api.nvim_tabpage_list_wins(0)
+end
+
+local function refresh_statusline(force, scope)
   if not active_cfg or hidden.statusline then
     return
   end
@@ -215,11 +239,18 @@ local function refresh_statusline(force)
   end
 
   local focused_win = resolve_focused_win()
+  if not scope then
+    last_rendered_focus[api.nvim_get_current_tabpage()] = focused_win
+  end
   local old_actual = vim.g.actual_curwin
   vim.g.actual_curwin = focused_win
 
   if active_cfg.options.globalstatus then
     if api.nvim_win_is_valid(focused_win) then
+      if scope and scope.buf and api.nvim_win_get_buf(focused_win) ~= scope.buf then
+        vim.g.actual_curwin = old_actual
+        return
+      end
       local str = api.nvim_win_call(focused_win, M.statusline)
       if str ~= nil and (force or last_stl.global ~= str) then
         last_stl.global = str
@@ -227,7 +258,8 @@ local function refresh_statusline(force)
       end
     end
   else
-    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local wins = target_wins_for_scope(scope)
+    for _, win in ipairs(wins) do
       if api.nvim_win_is_valid(win) and api.nvim_win_get_config(win).relative == '' then
         local str = api.nvim_win_call(win, M.statusline)
         if str == nil then
@@ -257,7 +289,7 @@ local function refresh_tabline(force)
   end
 end
 
-local function refresh_winbar(force)
+local function refresh_winbar(force, scope)
   if not active_cfg or hidden.winbar then
     return
   end
@@ -265,10 +297,14 @@ local function refresh_winbar(force)
     return
   end
   local focused_win = resolve_focused_win()
+  if not scope then
+    last_rendered_focus[api.nvim_get_current_tabpage()] = focused_win
+  end
   local old_actual = vim.g.actual_curwin
   vim.g.actual_curwin = focused_win
 
-  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+  local wins = target_wins_for_scope(scope)
+  for _, win in ipairs(wins) do
     if api.nvim_win_is_valid(win) and api.nvim_win_get_config(win).relative == '' then
       local str = api.nvim_win_call(win, M.winbar)
       if str == nil then
@@ -315,6 +351,41 @@ local function stop_search_timer()
   end
 end
 
+local function stop_lsp_timer()
+  lsp_pending = false
+  if lsp_timer then
+    lsp_timer:stop()
+    if not lsp_timer:is_closing() then
+      lsp_timer:close()
+    end
+    lsp_timer = nil
+  end
+end
+
+local function trigger_lsp_progress_refresh()
+  if lsp_timer then
+    lsp_pending = true
+    return
+  end
+  refresh_statusline(false, { win = resolve_focused_win() })
+  lsp_timer = vim.uv.new_timer()
+  local function on_cooldown()
+    if not lsp_timer then
+      return
+    end
+    if lsp_pending then
+      lsp_pending = false
+      refresh_statusline(false, { win = resolve_focused_win() })
+      if lsp_timer and not lsp_timer:is_closing() then
+        lsp_timer:start(100, 0, vim.schedule_wrap(on_cooldown))
+      end
+    else
+      stop_lsp_timer()
+    end
+  end
+  lsp_timer:start(100, 0, vim.schedule_wrap(on_cooldown))
+end
+
 local function schedule_searchcount_update()
   if not search_timer then
     search_timer = vim.uv.new_timer()
@@ -339,7 +410,7 @@ local function sync_visual_autocmd()
       api.nvim_create_autocmd('CursorMoved', {
         group = visual_augroup,
         callback = function()
-          refresh_statusline(false)
+          refresh_statusline(false, { win = resolve_focused_win() })
         end,
       })
     end
@@ -359,6 +430,7 @@ local function setup_autocmds()
     visual_augroup = nil
   end
   stop_search_timer()
+  stop_lsp_timer()
 
   augroup = api.nvim_create_augroup('LuaLinha', { clear = true })
 
@@ -388,29 +460,56 @@ local function setup_autocmds()
   local has_tal = has_any_components(compiled.tabline)
 
   if has_stl or has_wb then
+    local function refresh_bars(scope)
+      if has_stl then
+        refresh_statusline(false, scope)
+      end
+      if has_wb then
+        refresh_winbar(false, scope)
+      end
+    end
+
+    api.nvim_create_autocmd({ 'SessionLoadPost', 'DirChanged', 'VimResized' }, {
+      group = augroup,
+      callback = function()
+        refresh_bars(nil)
+      end,
+    })
+
     api.nvim_create_autocmd({
       'BufEnter',
-      'WinEnter',
-      'WinLeave',
       'BufWinEnter',
       'BufWritePost',
       'BufFilePost',
       'FileType',
       'FileChangedShellPost',
-      'SessionLoadPost',
-      'DirChanged',
-      'VimResized',
-      'RecordingEnter',
-      'InsertLeave',
     }, {
       group = augroup,
+      callback = function(ev)
+        local buf = (ev.buf and ev.buf ~= 0) and ev.buf or api.nvim_get_current_buf()
+        refresh_bars({ buf = buf })
+      end,
+    })
+
+    api.nvim_create_autocmd({ 'WinEnter', 'WinLeave' }, {
+      group = augroup,
       callback = function()
-        if has_stl then
-          refresh_statusline(false)
+        local curtab = api.nvim_get_current_tabpage()
+        local cur = resolve_focused_win()
+        local prev = last_rendered_focus[curtab]
+        last_rendered_focus[curtab] = cur
+        if prev and prev ~= cur then
+          refresh_bars({ wins = { prev, cur } })
+        else
+          refresh_bars({ win = cur })
         end
-        if has_wb then
-          refresh_winbar(false)
-        end
+      end,
+    })
+
+    api.nvim_create_autocmd({ 'RecordingEnter', 'InsertLeave' }, {
+      group = augroup,
+      callback = function()
+        refresh_bars({ win = resolve_focused_win() })
       end,
     })
 
@@ -420,9 +519,7 @@ local function setup_autocmds()
         local mod = vim.bo[ev.buf].modified
         if last_mod[ev.buf] ~= mod then
           last_mod[ev.buf] = mod
-          if has_stl then
-            refresh_statusline(false)
-          end
+          refresh_bars({ buf = ev.buf })
           if has_tal then
             refresh_tabline(false)
           end
@@ -435,7 +532,7 @@ local function setup_autocmds()
       callback = function()
         vim.schedule(function()
           if has_stl then
-            refresh_statusline(false)
+            refresh_statusline(false, { win = resolve_focused_win() })
           end
         end)
       end,
@@ -445,12 +542,7 @@ local function setup_autocmds()
       group = augroup,
       callback = function()
         sync_visual_autocmd()
-        if has_stl then
-          refresh_statusline(false)
-        end
-        if has_wb then
-          refresh_winbar(false)
-        end
+        refresh_bars({ win = resolve_focused_win() })
         if has_tal and features.tabline_mode_colors then
           refresh_tabline(false)
         end
@@ -459,14 +551,10 @@ local function setup_autocmds()
 
     api.nvim_create_autocmd('OptionSet', {
       group = augroup,
-      pattern = { 'readonly', 'modifiable', 'modified', 'fileencoding', 'fileformat', 'filetype' },
-      callback = function()
-        if has_stl then
-          refresh_statusline(false)
-        end
-        if has_wb then
-          refresh_winbar(false)
-        end
+      pattern = { 'readonly', 'modifiable', 'modified', 'fileencoding', 'fileformat' },
+      callback = function(ev)
+        local buf = (ev.buf and ev.buf ~= 0) and ev.buf or api.nvim_get_current_buf()
+        refresh_bars({ buf = buf })
       end,
     })
 
@@ -491,7 +579,7 @@ local function setup_autocmds()
           local prev = components.state.searchcount_str
           local cur = components.compute_searchcount()
           if cur ~= prev then
-            refresh_statusline(false)
+            refresh_statusline(false, { win = resolve_focused_win() })
           end
         end)
       end,
@@ -507,7 +595,7 @@ local function setup_autocmds()
             stop_search_timer()
             if components.state.searchcount_str ~= '' then
               components.state.searchcount_str = ''
-              refresh_statusline(false)
+              refresh_statusline(false, { win = resolve_focused_win() })
             end
           end
           return
@@ -521,23 +609,37 @@ local function setup_autocmds()
   if features.diagnostics and (has_stl or has_wb) then
     api.nvim_create_autocmd('DiagnosticChanged', {
       group = augroup,
-      callback = function()
+      callback = function(ev)
+        local scope = (not features.diagnostics_workspace and ev.buf and ev.buf ~= 0) and { buf = ev.buf } or nil
         if has_stl then
-          refresh_statusline(false)
+          refresh_statusline(false, scope)
         end
         if has_wb then
-          refresh_winbar(false)
+          refresh_winbar(false, scope)
         end
       end,
     })
   end
 
   if features.lsp_status and (has_stl or has_wb) then
-    api.nvim_create_autocmd({ 'LspAttach', 'LspDetach', 'LspProgress' }, {
+    api.nvim_create_autocmd({ 'LspAttach', 'LspDetach' }, {
+      group = augroup,
+      callback = function(ev)
+        local scope = (ev.buf and ev.buf ~= 0) and { buf = ev.buf } or nil
+        if has_stl then
+          refresh_statusline(false, scope)
+        end
+        if has_wb then
+          refresh_winbar(false, scope)
+        end
+      end,
+    })
+
+    api.nvim_create_autocmd('LspProgress', {
       group = augroup,
       callback = function()
         if has_stl then
-          refresh_statusline(false)
+          trigger_lsp_progress_refresh()
         end
       end,
     })
@@ -559,9 +661,13 @@ local function setup_autocmds()
     api.nvim_create_autocmd('User', {
       group = augroup,
       pattern = { 'GitSignsUpdate', 'MiniDiffUpdated' },
-      callback = function()
+      callback = function(ev)
+        local buf = (type(ev.data) == 'table' and ev.data.buffer)
+          or (type(ev.data) == 'number' and ev.data)
+          or ((ev.buf and ev.buf ~= 0) and ev.buf or nil)
+        local scope = buf and { buf = buf } or nil
         if has_stl then
-          refresh_statusline(false)
+          refresh_statusline(false, scope)
         end
       end,
     })
@@ -644,6 +750,7 @@ function M.setup(user_cfg)
   last_wb = {}
   last_tal = nil
   last_mod = {}
+  last_rendered_focus = {}
 
   local theme = highlight.load_theme(active_cfg.options.theme, false)
   highlight.create_highlight_groups(theme)
@@ -656,18 +763,20 @@ function M.setup(user_cfg)
   compiled.inactive_winbar = components.compile_sections(active_cfg.inactive_winbar, active_cfg.options, features)
 
   compiled.extensions = {}
-  local loaded_exts = extensions_mod.load(active_cfg.extensions)
-  for ft, ext in pairs(loaded_exts) do
-    compiled.extensions[ft] = {
-      sections = ext.sections and components.compile_sections(ext.sections, active_cfg.options, features) or nil,
-      inactive_sections = ext.inactive_sections
-          and components.compile_sections(ext.inactive_sections, active_cfg.options, features)
-        or nil,
-      winbar = ext.winbar and components.compile_sections(ext.winbar, active_cfg.options, features) or nil,
-      inactive_winbar = ext.inactive_winbar
-          and components.compile_sections(ext.inactive_winbar, active_cfg.options, features)
-        or nil,
-    }
+  if #active_cfg.extensions > 0 then
+    local loaded_exts = require('lua-linha.extensions').load(active_cfg.extensions)
+    for ft, ext in pairs(loaded_exts) do
+      compiled.extensions[ft] = {
+        sections = ext.sections and components.compile_sections(ext.sections, active_cfg.options, features) or nil,
+        inactive_sections = ext.inactive_sections
+            and components.compile_sections(ext.inactive_sections, active_cfg.options, features)
+          or nil,
+        winbar = ext.winbar and components.compile_sections(ext.winbar, active_cfg.options, features) or nil,
+        inactive_winbar = ext.inactive_winbar
+            and components.compile_sections(ext.inactive_winbar, active_cfg.options, features)
+          or nil,
+      }
+    end
   end
 
   if has_any_components(compiled.sections) or has_any_components(compiled.inactive_sections) then

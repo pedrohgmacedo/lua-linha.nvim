@@ -606,6 +606,119 @@ test('function theme, lualine.themes.auto, colors_name fallback, and background 
   vim.o.background = prev_bg
 end)
 
+-- 18. Lazy components/extensions, DiagnosticChanged buffer gate, LspProgress throttle, surgical splits, ft clearing
+test('lazy modules, DiagnosticChanged/LspProgress gating, surgical split redraws, and ft clearing', function()
+  local sec = require('lua-linha.section')
+
+  -- Verify unused lazy components and extensions stay unloaded when not configured
+  for _, mod in ipairs({
+    'lua-linha.extensions',
+    'lua-linha.components.buffers',
+    'lua-linha.components.windows',
+    'lua-linha.components.tabs',
+    'lua-linha.components.branch',
+    'lua-linha.components.diff',
+    'lua-linha.components.diagnostics',
+    'lua-linha.components.lsp_status',
+  }) do
+    package.loaded[mod] = nil
+  end
+  require('lualine').setup({
+    options = { globalstatus = true, section_separators = '', component_separators = '' },
+    sections = { lualine_a = { 'mode' }, lualine_b = {}, lualine_c = { 'filetype' }, lualine_x = {}, lualine_y = {}, lualine_z = {} },
+    inactive_sections = { lualine_a = {}, lualine_b = {}, lualine_c = {}, lualine_x = {}, lualine_y = {}, lualine_z = {} },
+    tabline = {},
+    winbar = {},
+    inactive_winbar = {},
+    extensions = {},
+  })
+  assert_eq(package.loaded['lua-linha.extensions'], nil, 'extensions.lua stays unloaded when extensions={}')
+  assert_eq(package.loaded['lua-linha.components.buffers'], nil, 'buffers.lua stays unloaded when unused')
+  assert_eq(package.loaded['lua-linha.components.diagnostics'], nil, 'diagnostics.lua stays unloaded when unused')
+
+  -- FileType renders once (not twice) and clearing ft='' still updates statusline
+  local ft_buf = api.nvim_create_buf(false, true)
+  api.nvim_set_current_buf(ft_buf)
+  local orig_draw = sec.draw_bar
+  local draw_calls = 0
+  sec.draw_bar = function(...)
+    draw_calls = draw_calls + 1
+    return orig_draw(...)
+  end
+
+  draw_calls = 0
+  vim.bo[ft_buf].filetype = 'lua'
+  assert_eq(draw_calls, 1, 'setting filetype triggers 1 draw (no OptionSet double-render)')
+  assert_match(eval_stl(vim.go.statusline).str, 'lua', 'filetype lua rendered')
+
+  draw_calls = 0
+  vim.bo[ft_buf].filetype = ''
+  assert_eq(draw_calls, 1, 'clearing filetype="" still refreshes statusline')
+  if eval_stl(vim.go.statusline).str:find('lua', 1, true) then
+    error('cleared filetype should no longer show lua')
+  end
+
+  -- DiagnosticChanged ignores invisible background buffers + LspProgress throttles storms
+  sec.draw_bar = orig_draw
+  require('lualine').setup({
+    options = { globalstatus = true, section_separators = '', component_separators = '' },
+    sections = { lualine_a = { 'mode' }, lualine_b = { 'diagnostics' }, lualine_c = { 'lsp_status' }, lualine_x = {}, lualine_y = {}, lualine_z = {} },
+  })
+  local bg_buf = api.nvim_create_buf(false, true)
+  sec.draw_bar = function(...)
+    draw_calls = draw_calls + 1
+    return orig_draw(...)
+  end
+
+  draw_calls = 0
+  api.nvim_exec_autocmds('DiagnosticChanged', { buffer = bg_buf, modeline = false })
+  assert_eq(draw_calls, 0, 'DiagnosticChanged on invisible buffer triggers 0 renders')
+
+  api.nvim_exec_autocmds('DiagnosticChanged', { buffer = ft_buf, modeline = false })
+  assert_eq(draw_calls, 1, 'DiagnosticChanged on visible buffer triggers 1 render')
+
+  draw_calls = 0
+  for _ = 1, 20 do
+    api.nvim_exec_autocmds('LspProgress', { modeline = false })
+  end
+  assert_eq(draw_calls, 1, '20-packet LspProgress storm coalesces to 1 immediate render')
+
+  -- Surgical per-window redraws with 3 splits and globalstatus = false
+  sec.draw_bar = orig_draw
+  vim.cmd('only')
+  vim.cmd('vsplit')
+  vim.cmd('vsplit')
+  local wins = api.nvim_tabpage_list_wins(0)
+  assert_eq(#wins, 3, '3 splits open')
+  api.nvim_set_current_win(wins[1])
+
+  require('lualine').setup({
+    options = { globalstatus = false, section_separators = '', component_separators = '' },
+    sections = { lualine_a = { 'mode' }, lualine_c = { 'filename' } },
+    inactive_sections = { lualine_c = { 'filename' } },
+  })
+  sec.draw_bar = function(...)
+    draw_calls = draw_calls + 1
+    return orig_draw(...)
+  end
+
+  draw_calls = 0
+  api.nvim_exec_autocmds('ModeChanged', { modeline = false })
+  assert_eq(draw_calls, 1, 'ModeChanged with 3 splits only redraws focused window')
+
+  draw_calls = 0
+  api.nvim_set_current_win(wins[2])
+  -- WinLeave + WinEnter touch only prev+new windows (never untouched 3rd split)
+  assert_eq(draw_calls <= 3, true, 'WinEnter with 3 splits avoids full-tabpage redraws')
+  assert_match(eval_stl(vim.wo[wins[2]].statusline).str, 'NORMAL', 'new focused split has active statusline')
+  if eval_stl(vim.wo[wins[1]].statusline).str:find('NORMAL', 1, true) then
+    error('previous split should have switched to inactive statusline')
+  end
+
+  sec.draw_bar = orig_draw
+  vim.cmd('only')
+end)
+
 io.write(string.format('\nResult: %d passed, %d failed\n', passed, failed))
 if failed > 0 then
   vim.cmd('cq 1')
