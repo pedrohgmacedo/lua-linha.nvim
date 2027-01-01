@@ -5,7 +5,7 @@ local M = {}
 
 local section_order = { 'a', 'b', 'c', 'x', 'y', 'z' }
 
----@param comps table[]
+---@param comps lua_linha.Component[]
 ---@param section_letter string
 ---@param is_focused boolean
 ---@param global_opts table
@@ -17,36 +17,35 @@ function M.draw_section(comps, section_letter, is_focused, global_opts)
 
   local default_hl = highlight.format_highlight(section_letter, is_focused)
   local parts = {}
-  local comp_objs = {}
 
   for i = 1, #comps do
-    local comp = comps[i]
-    parts[i] = comp:draw(default_hl, is_focused)
-    comp_objs[i] = comp
+    parts[i] = comps[i]:draw(default_hl, is_focused)
   end
 
   local last_found = false
+  ---@type integer?
   local first_non_empty = nil
   local strip_prev = false
 
   for i = #parts, 1, -1 do
     local s = parts[i]
-    if #s > 0 then
+    local comp = comps[i]
+    if #s > 0 and comp then
       first_non_empty = i
       if not last_found then
         last_found = true
-        parts[i] = comp_objs[i]:strip_separator()
+        parts[i] = comp:strip_separator()
         if section_letter < 'c' then
           local sep_left = global_opts.section_separators.left
-          if type(comp_objs[i].options.separator) ~= 'table' and sep_left and sep_left ~= '' then
+          if type(comp.options.separator) ~= 'table' and sep_left and sep_left ~= '' then
             parts[i] = parts[i] .. '%Z{' .. sep_left .. '}'
           end
         end
       elseif strip_prev then
-        parts[i] = comp_objs[i]:strip_separator()
+        parts[i] = comp:strip_separator()
         strip_prev = false
       end
-      if comp_objs[i].strip_previous_separator or comp_objs[i]:has_custom_bg() then
+      if comp.strip_previous_separator or comp:has_custom_bg() then
         strip_prev = true
       end
     end
@@ -70,8 +69,8 @@ function M.draw_section(comps, section_letter, is_focused, global_opts)
   local left_sep = ''
   if section_letter > 'x' then
     local sep_right = global_opts.section_separators.right
-    local first_comp = comp_objs[first_non_empty]
-    if type(first_comp.options.separator) ~= 'table' and sep_right and sep_right ~= '' then
+    local first_comp = comps[first_non_empty]
+    if first_comp and type(first_comp.options.separator) ~= 'table' and sep_right and sep_right ~= '' then
       left_sep = '%z{' .. sep_right .. '}'
     end
   end
@@ -124,7 +123,7 @@ local function resolve_transitions(str, fill_hl)
 end
 
 --- Render a complete bar from canonical compiled sections (`a..z`).
----@param sections table<string, table[]>
+---@param sections table<string, lua_linha.Component[]>
 ---@param is_focused boolean
 ---@param global_opts table
 ---@param is_winbar? boolean

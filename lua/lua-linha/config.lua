@@ -1,4 +1,36 @@
 --- Default configuration & normalization (accepts `lualine_a..z`, `lua_linha_a..z`, or `a..z`).
+
+---@class lua_linha.Separators
+---@field left string
+---@field right string
+
+---@class lua_linha.DisabledFiletypesSet
+---@field statusline table<string, boolean?>
+---@field winbar table<string, boolean?>
+
+---@class lua_linha.Options
+---@field icons_enabled boolean
+---@field theme string|table|function
+---@field component_separators lua_linha.Separators
+---@field section_separators lua_linha.Separators
+---@field disabled_filetypes table
+---@field disabled_filetypes_set? lua_linha.DisabledFiletypesSet
+---@field ignore_focus string[]|fun(win: integer): boolean
+---@field ignore_focus_set? table<string, boolean?>
+---@field always_divide_middle boolean
+---@field always_show_tabline boolean
+---@field globalstatus boolean
+---@field refresh { statusline: integer, tabline: integer, winbar: integer, refresh_time: integer }
+
+---@class lua_linha.Config
+---@field options lua_linha.Options
+---@field sections table<string, table>
+---@field inactive_sections table<string, table>
+---@field tabline table<string, table>
+---@field winbar table<string, table>
+---@field inactive_winbar table<string, table>
+---@field extensions (string|table)[]
+
 local M = {}
 
 local section_letters = { 'a', 'b', 'c', 'x', 'y', 'z' }
@@ -94,7 +126,7 @@ local function list_to_set(tbl)
 end
 
 --- Normalize section keys (`a..z`, `lua_linha_a..z`, or `lualine_a..z`) into canonical `a..z`.
----@param raw table
+---@param raw table?
 ---@param target table
 function M.merge_sections(raw, target)
   if type(raw) ~= 'table' then
@@ -115,8 +147,9 @@ function M.merge_sections(raw, target)
 end
 
 ---@param user_cfg? table
----@return table
+---@return lua_linha.Config
 function M.apply(user_cfg)
+  ---@type lua_linha.Config
   local base = vim.deepcopy(defaults)
   base.options.globalstatus = vim.go.laststatus == 3
   user_cfg = user_cfg or {}

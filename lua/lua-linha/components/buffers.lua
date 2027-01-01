@@ -31,7 +31,7 @@ local function buf_icon(ctx, opts)
     return (opts.symbols.directory or '') .. ' '
   end
   local ok, devicons = pcall(require, 'nvim-web-devicons')
-  if not ok then
+  if not ok or not devicons then
     return ''
   end
   local icon = devicons.get_icon(vim.fn.fnamemodify(ctx.file, ':t'))
@@ -41,6 +41,7 @@ local function buf_icon(ctx, opts)
   return icon and (icon .. ' ') or '󰈙 '
 end
 
+---@class lua_linha.BuffersComp : lua_linha.Component
 local BuffersComp = Component:extend()
 
 function BuffersComp:init(options)

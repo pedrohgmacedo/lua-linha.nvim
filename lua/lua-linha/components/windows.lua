@@ -22,6 +22,7 @@ local windows_defaults = {
   symbols = { modified = ' ●' },
 }
 
+---@class lua_linha.WindowsComp : lua_linha.Component
 local WindowsComp = Component:extend()
 
 function WindowsComp:init(options)
@@ -113,7 +114,7 @@ function WindowsComp:update_status()
   local wins = {}
   local cur_idx = 1
   for _, winid in ipairs(api.nvim_tabpage_list_wins(0)) do
-    if api.nvim_win_is_valid(winid) and api.nvim_win_get_config(winid).relative == '' then
+    if api.nvim_win_is_valid(winid) and not utils.is_floating_win(winid) then
       local b = api.nvim_win_get_buf(winid)
       local bt = vim.bo[b].buftype
       if not vim.tbl_contains(opts.disabled_buftypes or {}, bt) then

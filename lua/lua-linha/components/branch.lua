@@ -58,6 +58,7 @@ local function read_git_branch(dir)
   return branch
 end
 
+---@class lua_linha.BranchComp : lua_linha.Component
 local BranchComp = Component:extend()
 
 function BranchComp.invalidate_cache()

@@ -8,6 +8,7 @@ local utils = require('lua-linha.utils.utils')
 
 local M = {}
 
+---@type { searchcount_str: string, searchcount_opts: { maxcount: integer, timeout: integer } }
 M.state = {
   searchcount_str = '',
   searchcount_opts = { maxcount = 999, timeout = 50 },
@@ -18,6 +19,7 @@ function M.invalidate_hl_caches()
 end
 
 function M.invalidate_branch_cache()
+  ---@type lua_linha.BranchComp?
   local branch_mod = package.loaded['lua-linha.components.branch']
   if branch_mod and branch_mod.invalidate_cache then
     branch_mod.invalidate_cache()
@@ -45,22 +47,26 @@ function M.compute_searchcount()
   return str
 end
 
+---@class lua_linha.ModeComp : lua_linha.Component
 local ModeComp = Component:extend()
 function ModeComp:update_status()
   return mode_util.get_mode()
 end
 
 -- Always emit C-native statusline items so scrolling triggers zero Lua calls.
+---@class lua_linha.LocationComp : lua_linha.Component
 local LocationComp = Component:extend()
 function LocationComp:update_status()
   return '%3l:%-2c'
 end
 
+---@class lua_linha.ProgressComp : lua_linha.Component
 local ProgressComp = Component:extend()
 function ProgressComp:update_status()
   return '%3P'
 end
 
+---@class lua_linha.FilenameComp : lua_linha.Component
 local FilenameComp = Component:extend()
 local filename_defaults = {
   symbols = { modified = '[+]', readonly = '[-]', unnamed = '[No Name]', newfile = '[New]' },
@@ -103,7 +109,7 @@ function FilenameComp:update_status()
     local winw = self.options.globalstatus and vim.go.columns or api.nvim_win_get_width(0)
     local avail = winw - shorting_target
     if avail > 0 then
-      data = utils.shorten_path(data, sep, avail)
+      data = utils.shorten_path(data, sep, math.floor(avail))
     end
   end
 
@@ -131,6 +137,9 @@ function FilenameComp:update_status()
   return data
 end
 
+---@class lua_linha.FiletypeComp : lua_linha.Component
+---@field _icon_hl_cache table<string, table?>
+---@field _icon_hl_gen integer
 local FiletypeComp = Component:extend()
 function FiletypeComp:init(options)
   FiletypeComp.super.init(self, options)
@@ -153,7 +162,7 @@ function FiletypeComp:apply_icon()
   end
 
   local ok, devicons = pcall(require, 'nvim-web-devicons')
-  if not ok then
+  if not ok or not devicons then
     return
   end
 
@@ -191,6 +200,7 @@ function FiletypeComp:apply_icon()
   end
 end
 
+---@class lua_linha.EncodingComp : lua_linha.Component
 local EncodingComp = Component:extend()
 function EncodingComp:init(options)
   EncodingComp.super.init(self, options)
@@ -205,6 +215,7 @@ function EncodingComp:update_status()
   return utils.stl_escape(out)
 end
 
+---@class lua_linha.FileformatComp : lua_linha.Component
 local FileformatComp = Component:extend()
 local ff_symbols = { unix = '', dos = '', mac = '' }
 function FileformatComp:init(options)
@@ -216,6 +227,7 @@ function FileformatComp:update_status()
   return (self.options.icons_enabled and self.options.symbols[ff]) or ff
 end
 
+---@class lua_linha.FilesizeComp : lua_linha.Component
 local FilesizeComp = Component:extend()
 function FilesizeComp:update_status()
   local name = api.nvim_buf_get_name(0)
@@ -226,6 +238,7 @@ function FilesizeComp:update_status()
   if not st or not st.size or st.size <= 0 then
     return ''
   end
+  ---@type number
   local sz = st.size
   local units = { 'b', 'k', 'M', 'G', 'T' }
   local i = 1
@@ -236,6 +249,7 @@ function FilesizeComp:update_status()
   return i == 1 and string.format('%db', sz) or string.format('%.1f%s', sz, units[i])
 end
 
+---@class lua_linha.SearchcountComp : lua_linha.Component
 local SearchcountComp = Component:extend()
 function SearchcountComp:init(options)
   SearchcountComp.super.init(self, options)
@@ -252,6 +266,7 @@ function SearchcountComp:update_status()
   return M.state.searchcount_str
 end
 
+---@class lua_linha.SelectioncountComp : lua_linha.Component
 local SelectioncountComp = Component:extend()
 function SelectioncountComp:update_status()
   if not mode_util.is_visual_mode() then
@@ -270,11 +285,13 @@ function SelectioncountComp:update_status()
   return ''
 end
 
+---@class lua_linha.HostnameComp : lua_linha.Component
 local HostnameComp = Component:extend()
 function HostnameComp:update_status()
   return vim.uv.os_gethostname() or ''
 end
 
+---@class lua_linha.DatetimeComp : lua_linha.Component
 local DatetimeComp = Component:extend()
 function DatetimeComp:init(options)
   DatetimeComp.super.init(self, options)
@@ -295,6 +312,8 @@ function DatetimeComp:update_status()
 end
 
 -- Compat: function components receive `self` (e.g. custom highlight helpers like LazyVim's pretty_path).
+---@class lua_linha.FunctionComp : lua_linha.Component
+---@overload fun(options?: table): lua_linha.Component
 local FunctionComp = Component:extend()
 function FunctionComp:update_status()
   local fn = self.options[1]
@@ -305,6 +324,8 @@ function FunctionComp:update_status()
   return tostring(res)
 end
 
+---@class lua_linha.StlComp : lua_linha.Component
+---@overload fun(options?: table): lua_linha.Component
 local StlComp = Component:extend()
 function StlComp:init(options)
   StlComp.super.init(self, options)
@@ -321,6 +342,8 @@ function StlComp:update_status()
   return tostring(self.options[1] or '')
 end
 
+---@class lua_linha.VimVarComp : lua_linha.Component
+---@overload fun(options?: table): lua_linha.Component
 local VimVarComp = Component:extend()
 function VimVarComp:update_status()
   local expr = self.options[1]
@@ -328,13 +351,17 @@ function VimVarComp:update_status()
     return ''
   end
   local scope, key = expr:match('^([gvtwb]?o?):(.+)$')
-  if not scope then
+  if not scope or not key then
+    return ''
+  end
+  local scope_tbl = vim[scope]
+  if not scope_tbl then
     return ''
   end
   local val
   if scope == 'o' or scope == 'go' or scope == 'bo' or scope == 'wo' then
     local ok, res = pcall(function()
-      return vim[scope][key]
+      return scope_tbl[key]
     end)
     if ok then
       val = res
@@ -342,7 +369,7 @@ function VimVarComp:update_status()
   else
     local parts = vim.split(key, '.', { plain = true })
     local ok, root = pcall(function()
-      return vim[scope][parts[1]]
+      return scope_tbl[parts[1]]
     end)
     if ok then
       val = root
@@ -363,6 +390,8 @@ end
 
 -- Evaluates Vimscript function names (e.g. 'FugitiveStatusline'); otherwise renders as an escaped literal.
 -- Deliberately omits upstream's `loadstring()` Lua-expression eval — use `function() ... end` directly.
+---@class lua_linha.EvalFuncComp : lua_linha.Component
+---@overload fun(options?: table): lua_linha.Component
 local EvalFuncComp = Component:extend()
 function EvalFuncComp:update_status()
   local expr = self.options[1]
@@ -370,7 +399,7 @@ function EvalFuncComp:update_status()
     return ''
   end
   if vim.fn.exists('*' .. expr) == 1 then
-    local ok, res = pcall(vim.fn[expr])
+    local ok, res = pcall(vim.call, expr)
     if ok and res ~= nil then
       return utils.stl_escape(tostring(res))
     end
@@ -379,6 +408,7 @@ function EvalFuncComp:update_status()
   return utils.stl_escape(expr)
 end
 
+---@type table<string, lua_linha.Component?>
 local builtin_map = {
   mode = ModeComp,
   filename = FilenameComp,
@@ -394,6 +424,7 @@ local builtin_map = {
   datetime = DatetimeComp,
 }
 
+---@type table<string, string?>
 local lazy_builtins = {
   tabs = 'lua-linha.components.tabs',
   buffers = 'lua-linha.components.buffers',
@@ -405,6 +436,7 @@ local lazy_builtins = {
 }
 
 local function instantiate_component(item, section_letter, global_opts, features)
+  ---@type table<string, any>
   local opts
   if type(item) ~= 'table' or type(item.extend) == 'function' then
     opts = { item }
@@ -427,7 +459,7 @@ local function instantiate_component(item, section_letter, global_opts, features
   end
 
   if type(target) == 'table' then
-    return target(opts)
+    return (target --[[@as lua_linha.Component]])(opts)
   end
 
   if type(target) == 'string' then
@@ -478,7 +510,7 @@ local function instantiate_component(item, section_letter, global_opts, features
       local ok, ext_comp = pcall(require, prefix .. target)
       if ok then
         if type(ext_comp) == 'table' and type(ext_comp.extend) == 'function' then
-          return ext_comp(opts)
+          return (ext_comp --[[@as lua_linha.Component]])(opts)
         elseif type(ext_comp) == 'function' then
           opts[1] = ext_comp
           return FunctionComp(opts)
@@ -500,8 +532,8 @@ end
 
 ---@param raw_sections table<string, table>?
 ---@param global_opts table
----@param features table<string, boolean>
----@return table<string, table[]>
+---@param features table<string, boolean?>
+---@return table<string, lua_linha.Component[]>
 function M.compile_sections(raw_sections, global_opts, features)
   local normalized = {}
   cfg_mod.merge_sections(raw_sections, normalized)

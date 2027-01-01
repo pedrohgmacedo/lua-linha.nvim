@@ -10,12 +10,12 @@ end
 
 builtins.lazy = function()
   local ok, lazy = pcall(require, 'lazy')
-  if not ok then
+  if not ok or not lazy then
     return nil
   end
   local ok_status, lazy_status = pcall(require, 'lazy.status')
   local c_section = {}
-  if ok_status then
+  if ok_status and lazy_status then
     c_section = { { lazy_status.updates, cond = lazy_status.has_updates } }
   end
   return {
@@ -53,7 +53,7 @@ builtins.mason = function()
       b = {
         function()
           local ok, reg = pcall(require, 'mason-registry')
-          if not ok then
+          if not ok or not reg then
             return ''
           end
           return 'Installed: ' .. #reg.get_installed_packages() .. '/' .. #reg.get_all_package_specs()
@@ -70,7 +70,7 @@ builtins.oil = function()
       a = {
         function()
           local ok, oil = pcall(require, 'oil')
-          if ok then
+          if ok and oil then
             return vim.fn.fnamemodify(oil.get_current_dir() or '', ':~')
           end
           return ''
@@ -172,7 +172,7 @@ end
 builtins.fzf = function()
   local function fzf_picker()
     local ok, fzf = pcall(require, 'fzf-lua')
-    if not ok then
+    if not ok or not fzf then
       return ''
     end
     local info = fzf.get_info()
@@ -180,7 +180,7 @@ builtins.fzf = function()
   end
   local function fzf_element()
     local ok, fzf = pcall(require, 'fzf-lua')
-    if not ok then
+    if not ok or not fzf then
       return ''
     end
     local info = fzf.get_info()
@@ -221,7 +221,7 @@ builtins.avante = function()
           elseif ft == 'AvanteSelectedCode' then
             local max_shown = vim.api.nvim_win_get_height(0)
             local ok, acfg = pcall(require, 'avante.config')
-            if ok and acfg.windows and acfg.windows.sidebar_header and acfg.windows.sidebar_header.enabled then
+            if ok and acfg and acfg.windows and acfg.windows.sidebar_header and acfg.windows.sidebar_header.enabled then
               max_shown = max_shown - 1
             end
             local n = vim.api.nvim_buf_line_count(0)
@@ -247,7 +247,7 @@ end
 
 builtins.assistant = function()
   local ok, assistant = pcall(require, 'assistant')
-  if not ok then
+  if not ok or not assistant then
     return nil
   end
   return {

@@ -14,6 +14,9 @@ local diff_default_fallback = {
   removed = '#e06c75',
 }
 
+---@class lua_linha.DiffComp : lua_linha.Component
+---@field _diff_hls table<string, table?>
+---@field _diff_hl_gen integer
 local DiffComp = Component:extend()
 
 function DiffComp:init(options)

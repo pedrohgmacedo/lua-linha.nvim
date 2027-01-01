@@ -3,10 +3,24 @@ local highlight = require('lua-linha.highlight')
 local utils = require('lua-linha.utils.utils')
 
 ---@class lua_linha.Component
+---@field super lua_linha.Component
+---@field options table
+---@field status string
+---@field applied_separator string
+---@field default_hl? string
+---@field is_focused? boolean
+---@field color_hl? table
+---@field hl_cache? table
+---@field strip_previous_separator? boolean
+---@field _hl_gen integer
+---@field _icon_hl? table
+---@overload fun(options?: table): lua_linha.Component
 local Component = {}
 Component.__index = Component
 
+---@return any
 function Component:extend()
+  ---@type table<string, any>
   local cls = {}
   for k, v in pairs(self) do
     if k:sub(1, 2) == '__' then

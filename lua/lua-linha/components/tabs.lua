@@ -26,7 +26,8 @@ local function tab_label(ctx, opts)
   elseif ctx.buftype == 'help' then
     return 'help:' .. vim.fn.fnamemodify(ctx.file, ':t:r')
   elseif ctx.buftype == 'terminal' then
-    local m = vim.split(ctx.file, ' ', { plain = true })[1]:match('term:.*:(%a+)')
+    local first = ctx.file:match('^[^ ]*')
+    local m = first and first:match('term:.*:(%a+)')
     return m or vim.fn.fnamemodify(vim.env.SHELL or 'sh', ':t')
   elseif ctx.file == '' then
     return '[No Name]'
@@ -41,6 +42,7 @@ local function tab_label(ctx, opts)
   return vim.fn.fnamemodify(ctx.file, ':t')
 end
 
+---@class lua_linha.TabsComp : lua_linha.Component
 local TabsComp = Component:extend()
 
 function TabsComp:init(options)

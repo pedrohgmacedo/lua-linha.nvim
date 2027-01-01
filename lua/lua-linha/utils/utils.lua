@@ -98,9 +98,11 @@ function M.shorten_path(path, sep, max_len)
       break
     end
     local seg = segments[idx]
-    local shortened = seg:sub(1, vim.startswith(seg, '.') and 2 or 1)
-    segments[idx] = shortened
-    len = len - (#seg - #shortened)
+    if seg and #seg > 1 then
+      local shortened = seg:sub(1, vim.startswith(seg, '.') and 2 or 1)
+      segments[idx] = shortened
+      len = len - (#seg - #shortened)
+    end
   end
   return table.concat(segments, sep)
 end
@@ -114,6 +116,14 @@ function M.filename_and_parent(path, sep)
     return path
   end
   return segments[#segments - 1] .. sep .. segments[#segments]
+end
+
+---@param win integer
+---@return boolean
+function M.is_floating_win(win)
+  -- Neovim's win_config_ret stub omits `""`, though non-floating windows return `relative == ""`.
+  local rel = api.nvim_win_get_config(win).relative --[[@as string]]
+  return rel ~= ''
 end
 
 ---@return boolean

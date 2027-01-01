@@ -602,7 +602,7 @@ test('function theme, lualine.themes.auto, colors_name fallback, and background 
   vim.o.background = toggled
   assert_eq(theme_calls >= 2, true, ':set background reloads function theme')
   local expected_bg = toggled == 'light' and '#eeeeee' or '#111111'
-  assert_eq(hl.get_lualine_hl('lualine_a_normal').bg, expected_bg, 'background toggle updates lualine_a_normal bg')
+  assert_eq(assert(hl.get_lualine_hl('lualine_a_normal')).bg, expected_bg, 'background toggle updates lualine_a_normal bg')
   vim.o.background = prev_bg
 end)
 
@@ -690,7 +690,8 @@ test('lazy modules, DiagnosticChanged/LspProgress gating, surgical split redraws
   vim.cmd('vsplit')
   local wins = api.nvim_tabpage_list_wins(0)
   assert_eq(#wins, 3, '3 splits open')
-  api.nvim_set_current_win(wins[1])
+  local w1, w2 = assert(wins[1]), assert(wins[2])
+  api.nvim_set_current_win(w1)
 
   require('lualine').setup({
     options = { globalstatus = false, section_separators = '', component_separators = '' },
@@ -707,11 +708,11 @@ test('lazy modules, DiagnosticChanged/LspProgress gating, surgical split redraws
   assert_eq(draw_calls, 1, 'ModeChanged with 3 splits only redraws focused window')
 
   draw_calls = 0
-  api.nvim_set_current_win(wins[2])
+  api.nvim_set_current_win(w2)
   -- WinLeave + WinEnter touch only prev+new windows (never untouched 3rd split)
   assert_eq(draw_calls <= 3, true, 'WinEnter with 3 splits avoids full-tabpage redraws')
-  assert_match(eval_stl(vim.wo[wins[2]].statusline).str, 'NORMAL', 'new focused split has active statusline')
-  if eval_stl(vim.wo[wins[1]].statusline).str:find('NORMAL', 1, true) then
+  assert_match(eval_stl(vim.wo[w2].statusline).str, 'NORMAL', 'new focused split has active statusline')
+  if eval_stl(vim.wo[w1].statusline).str:find('NORMAL', 1, true) then
     error('previous split should have switched to inactive statusline')
   end
 

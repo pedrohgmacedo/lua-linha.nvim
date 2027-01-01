@@ -5,10 +5,13 @@ local highlight = require('lua-linha.highlight')
 local components = require('lua-linha.components')
 local section = require('lua-linha.section')
 local mode_util = require('lua-linha.utils.mode')
+local utils = require('lua-linha.utils.utils')
 
 local M = {}
 
+---@type lua_linha.Config?
 local active_cfg = nil
+---@type { sections: table<string, lua_linha.Component[]>, inactive_sections: table<string, lua_linha.Component[]>, tabline: table<string, lua_linha.Component[]>, winbar: table<string, lua_linha.Component[]>, inactive_winbar: table<string, lua_linha.Component[]>, extensions: table<string, table?> }
 local compiled = {
   sections = {},
   inactive_sections = {},
@@ -17,22 +20,27 @@ local compiled = {
   inactive_winbar = {},
   extensions = {},
 }
+---@type table<string, boolean?>
 local features = {}
 
+---@type integer?
 local augroup = nil
+---@type integer?
 local visual_augroup = nil
+---@type uv.uv_timer_t?
 local search_timer = nil
+---@type uv.uv_timer_t?
 local lsp_timer = nil
 local lsp_pending = false
 local last_hlsearch = 0
 
 local hidden = { statusline = false, tabline = false, winbar = false }
-local last_focus = {} ---@type table<integer, integer>
-local last_rendered_focus = {} ---@type table<integer, integer>
-local last_stl = {} ---@type table<integer|string, string>
-local last_wb = {} ---@type table<integer, string>
+local last_focus = {} ---@type table<integer, integer?>
+local last_rendered_focus = {} ---@type table<integer, integer?>
+local last_stl = {} ---@type table<integer|string, string?>
+local last_wb = {} ---@type table<integer, string?>
 local last_tal = nil ---@type string?
-local last_mod = {} ---@type table<integer, boolean>
+local last_mod = {} ---@type table<integer, boolean?>
 
 local function has_any_components(sec_tbl)
   if type(sec_tbl) ~= 'table' then
@@ -83,6 +91,9 @@ local function find_extension(ft)
 end
 
 local function should_ignore_focus(win)
+  if not active_cfg then
+    return false
+  end
   local ig = active_cfg.options.ignore_focus
   if type(ig) == 'function' then
     return api.nvim_win_call(win, function()
@@ -92,7 +103,7 @@ local function should_ignore_focus(win)
   if not api.nvim_win_is_valid(win) then
     return true
   end
-  if api.nvim_win_get_config(win).relative ~= '' then
+  if utils.is_floating_win(win) then
     return true
   end
   local ft = vim.bo[api.nvim_win_get_buf(win)].filetype
@@ -121,6 +132,9 @@ local function resolve_focused_win()
 end
 
 local function is_disabled_ft(win, place)
+  if not active_cfg then
+    return false
+  end
   local df = active_cfg.options.disabled_filetypes_set
   if not df or not df[place] then
     return false
@@ -260,7 +274,7 @@ local function refresh_statusline(force, scope)
   else
     local wins = target_wins_for_scope(scope)
     for _, win in ipairs(wins) do
-      if api.nvim_win_is_valid(win) and api.nvim_win_get_config(win).relative == '' then
+      if api.nvim_win_is_valid(win) and not utils.is_floating_win(win) then
         local str = api.nvim_win_call(win, M.statusline)
         if str == nil then
           if last_stl[win] ~= nil then
@@ -305,7 +319,7 @@ local function refresh_winbar(force, scope)
 
   local wins = target_wins_for_scope(scope)
   for _, win in ipairs(wins) do
-    if api.nvim_win_is_valid(win) and api.nvim_win_get_config(win).relative == '' then
+    if api.nvim_win_is_valid(win) and not utils.is_floating_win(win) then
       local str = api.nvim_win_call(win, M.winbar)
       if str == nil then
         if last_wb[win] ~= nil then
@@ -369,6 +383,9 @@ local function trigger_lsp_progress_refresh()
   end
   refresh_statusline(false, { win = resolve_focused_win() })
   lsp_timer = vim.uv.new_timer()
+  if not lsp_timer then
+    return
+  end
   local function on_cooldown()
     if not lsp_timer then
       return
@@ -389,6 +406,9 @@ end
 local function schedule_searchcount_update()
   if not search_timer then
     search_timer = vim.uv.new_timer()
+    if not search_timer then
+      return
+    end
   end
   search_timer:stop()
   search_timer:start(50, 0, vim.schedule_wrap(function()
@@ -435,6 +455,9 @@ local function setup_autocmds()
   augroup = api.nvim_create_augroup('LuaLinha', { clear = true })
 
   local function reload_theme()
+    if not active_cfg then
+      return
+    end
     local theme = highlight.load_theme(active_cfg.options.theme, true)
     highlight.create_highlight_groups(theme)
     components.invalidate_hl_caches()
@@ -563,8 +586,9 @@ local function setup_autocmds()
       callback = function(ev)
         local win = tonumber(ev.match)
         if win then
-          last_stl[win] = nil
-          last_wb[win] = nil
+          local wid = math.floor(win)
+          last_stl[wid] = nil
+          last_wb[wid] = nil
         end
       end,
     })
@@ -736,7 +760,7 @@ function M.hide(opts)
   end
 end
 
----@return table?
+---@return lua_linha.Config?
 function M.get_config()
   return active_cfg and vim.deepcopy(active_cfg) or nil
 end

@@ -1,6 +1,7 @@
 --- Active LSP clients component.
 local Component = require('lua-linha.component')
 
+---@class lua_linha.LspStatusComp : lua_linha.Component
 local LspStatusComp = Component:extend()
 
 function LspStatusComp:init(options)

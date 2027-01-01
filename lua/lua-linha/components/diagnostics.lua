@@ -23,6 +23,9 @@ local sev_hl_groups = {
   hint = { 'DiagnosticHint', 'Comment' },
 }
 
+---@class lua_linha.DiagnosticsComp : lua_linha.Component
+---@field _sev_hls table<string, table?>
+---@field _sev_hl_gen integer
 local DiagnosticsComp = Component:extend()
 
 function DiagnosticsComp:init(options)
@@ -33,6 +36,7 @@ function DiagnosticsComp:init(options)
 end
 
 function DiagnosticsComp:_collect_counts()
+  ---@type table<string, number>
   local totals = { error = 0, warn = 0, info = 0, hint = 0 }
   for _, src in ipairs(self.options.sources or { 'nvim_diagnostic' }) do
     -- Compat: 'nvim_lsp' is a common alias in standard lualine configs for vim.diagnostic.

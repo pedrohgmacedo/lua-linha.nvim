@@ -4,16 +4,16 @@ local mode_util = require('lua-linha.utils.mode')
 local utils = require('lua-linha.utils.utils')
 
 local M = {}
-M.generation = 0
+M.generation = 0 ---@type integer
 
 local section_fallback = { x = 'c', y = 'b', z = 'a' }
 local all_modes = { 'normal', 'insert', 'visual', 'replace', 'command', 'terminal', 'inactive' }
 
 ---@type table<string, table>?
 local active_theme = nil
----@type table<string, table>
+---@type table<string, table?>
 local defined_hls = {}
----@type table<string, string>
+---@type table<string, string?>
 local transitional_cache = {}
 local custom_hl_seq = 0
 
@@ -81,6 +81,7 @@ local function to_hl_spec(color, fallback_hl)
     color = {}
   end
 
+  ---@type table<string, any>
   local spec = { nocombine = true }
   local fg = color.fg
   local bg = color.bg
@@ -248,7 +249,7 @@ end
 --- Searches `lualine.themes.<name>` first (external colorscheme themes), then `lua-linha.themes.<name>`.
 ---@param theme_opt string|table|function|nil
 ---@param reload? boolean
----@return table
+---@return table<string, table<string, any>>
 function M.load_theme(theme_opt, reload)
   if type(theme_opt) == 'function' then
     local ok, dynamic = pcall(theme_opt)
@@ -457,6 +458,7 @@ function M.get_transitional_hl(left_hl, right_hl)
   local l = utils.extract_highlight_colors(left_hl) or {}
   local r = utils.extract_highlight_colors(right_hl) or {}
   local name = 'lualine_transitional_' .. key
+  ---@type table<string, any>
   local spec = { nocombine = true }
   if l.bg then
     spec.fg = l.bg
