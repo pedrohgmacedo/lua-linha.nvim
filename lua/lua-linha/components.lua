@@ -84,6 +84,7 @@ end
 function FilenameComp:update_status()
   local sep = utils.path_sep
   local path_opt = self.options.path
+  local buf_name = api.nvim_buf_get_name(0)
   local data
   if path_opt == 1 then
     data = vim.fn.expand('%:~:.')
@@ -94,7 +95,7 @@ function FilenameComp:update_status()
   elseif path_opt == 4 then
     data = utils.filename_and_parent(vim.fn.expand('%:p:~'), sep)
   else
-    data = vim.fn.expand('%:t')
+    data = utils.basename(buf_name)
   end
 
   if data == '' then
@@ -125,8 +126,7 @@ function FilenameComp:update_status()
     end
   end
   if self.options.newfile_status then
-    local name = vim.fn.expand('%')
-    if name ~= '' and not name:match('^%a+://') and vim.bo.buftype == '' and vim.fn.filereadable(name) == 0 then
+    if buf_name ~= '' and not buf_name:match('^%a+://') and vim.bo.buftype == '' and vim.fn.filereadable(buf_name) == 0 then
       syms[#syms + 1] = self.options.symbols.newfile
     end
   end
@@ -138,7 +138,7 @@ function FilenameComp:update_status()
 end
 
 ---@class lua_linha.FiletypeComp : lua_linha.Component
----@field _icon_hl_cache table<string, table?>
+---@field _icon_hl_cache table<string, table|false|nil>
 ---@field _icon_hl_gen integer
 local FiletypeComp = Component:extend()
 function FiletypeComp:init(options)
@@ -161,12 +161,12 @@ function FiletypeComp:apply_icon()
     self._icon_hl_gen = highlight.generation
   end
 
-  local ok, devicons = pcall(require, 'nvim-web-devicons')
-  if not ok or not devicons then
+  local devicons = utils.get_devicons()
+  if not devicons then
     return
   end
 
-  local icon, icon_hl_group = devicons.get_icon(vim.fn.expand('%:t'))
+  local icon, icon_hl_group = devicons.get_icon(utils.basename(api.nvim_buf_get_name(0)))
   if icon == nil then
     icon, icon_hl_group = devicons.get_icon_by_filetype(vim.bo.filetype)
   end
@@ -180,13 +180,14 @@ function FiletypeComp:apply_icon()
 
   local icon_str = icon .. ' '
   if self.options.colored and icon_hl_group then
-    local fg = utils.extract_highlight_colors(icon_hl_group, 'fg')
-    if fg then
-      local cached = self._icon_hl_cache[icon_hl_group]
-      if not cached then
-        cached = self:create_hl({ fg = fg }, 'filetype_' .. icon_hl_group)
-        self._icon_hl_cache[icon_hl_group] = cached
-      end
+    -- Check hl cache before `extract_highlight_colors` to avoid per-draw `nvim_get_hl` calls.
+    local cached = self._icon_hl_cache[icon_hl_group]
+    if cached == nil then
+      local fg = utils.extract_highlight_colors(icon_hl_group, 'fg')
+      cached = fg and self:create_hl({ fg = fg }, 'filetype_' .. icon_hl_group) or false
+      self._icon_hl_cache[icon_hl_group] = cached
+    end
+    if cached then
       icon_str = self:format_hl(cached, self.is_focused) .. icon_str .. self:get_default_hl()
     end
   end
@@ -227,6 +228,8 @@ function FileformatComp:update_status()
   return (self.options.icons_enabled and self.options.symbols[ff]) or ff
 end
 
+local filesize_units = { 'b', 'k', 'M', 'G', 'T' }
+
 ---@class lua_linha.FilesizeComp : lua_linha.Component
 local FilesizeComp = Component:extend()
 function FilesizeComp:update_status()
@@ -240,13 +243,12 @@ function FilesizeComp:update_status()
   end
   ---@type number
   local sz = st.size
-  local units = { 'b', 'k', 'M', 'G', 'T' }
   local i = 1
-  while sz >= 1024 and i < #units do
+  while sz >= 1024 and i < #filesize_units do
     sz = sz / 1024
     i = i + 1
   end
-  return i == 1 and string.format('%db', sz) or string.format('%.1f%s', sz, units[i])
+  return i == 1 and string.format('%db', sz) or string.format('%.1f%s', sz, filesize_units[i])
 end
 
 ---@class lua_linha.SearchcountComp : lua_linha.Component
@@ -484,8 +486,21 @@ local function instantiate_component(item, section_letter, global_opts, features
       features.branch = true
     elseif target == 'diff' then
       features.diff = true
-    elseif (target == 'tabs' or target == 'buffers' or target == 'windows') and opts.use_mode_colors then
-      features.tabline_mode_colors = true
+    elseif target == 'tabs' then
+      features.tabs = true
+      if opts.use_mode_colors then
+        features.tabline_mode_colors = true
+      end
+    elseif target == 'buffers' then
+      features.buffers = true
+      if opts.use_mode_colors then
+        features.tabline_mode_colors = true
+      end
+    elseif target == 'windows' then
+      features.windows = true
+      if opts.use_mode_colors then
+        features.tabline_mode_colors = true
+      end
     end
 
     if opts.type == 'stl' then

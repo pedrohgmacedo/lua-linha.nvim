@@ -7,14 +7,22 @@ local M = {}
 M.generation = 0 ---@type integer
 
 local section_fallback = { x = 'c', y = 'b', z = 'a' }
+local section_letters = { 'a', 'b', 'c', 'x', 'y', 'z' }
 local all_modes = { 'normal', 'insert', 'visual', 'replace', 'command', 'terminal', 'inactive' }
+local gui_flags = { 'bold', 'italic', 'underline', 'undercurl', 'strikethrough', 'reverse' }
 
 ---@type table<string, table>?
 local active_theme = nil
 ---@type table<string, table?>
 local defined_hls = {}
----@type table<string, string?>
+---@type table<string, table<string, string?>?>
 local transitional_cache = {}
+---@type table<string, table<string, string?>?>
+local transitional_fmt_cache = {}
+---@type table<string, table<string, string?>?>
+local section_hl_name = {}
+---@type table<string, table<string, string?>?>
+local section_hl_formatted = {}
 local custom_hl_seq = 0
 
 local function hex_to_rgb(hex)
@@ -121,7 +129,8 @@ local function to_hl_spec(color, fallback_hl)
       end
     end
   end
-  for _, flag in ipairs({ 'bold', 'italic', 'underline', 'undercurl', 'strikethrough', 'reverse' }) do
+  for i = 1, #gui_flags do
+    local flag = gui_flags[i]
     if color[flag] ~= nil then
       spec[flag] = color[flag]
     end
@@ -290,6 +299,9 @@ function M.create_highlight_groups(theme)
   M.generation = M.generation + 1
   defined_hls = {}
   transitional_cache = {}
+  transitional_fmt_cache = {}
+  section_hl_name = {}
+  section_hl_formatted = {}
   custom_hl_seq = 0
   active_theme = theme
 
@@ -307,6 +319,32 @@ function M.create_highlight_groups(theme)
         M.set_hl('lualine_' .. section .. '_' .. mode, to_hl_spec(color))
       end
     end
+  end
+
+  -- Precompute all 7 modes x 6 canonical sections once per theme generation so
+  -- hot-path `format_highlight` / `get_section_hl_name` do a single O(1) lookup (0 gsub/concat).
+  for _, mode in ipairs(all_modes) do
+    local suffix = '_' .. mode
+    local names = {}
+    local fmts = {}
+    for _, sec in ipairs(section_letters) do
+      local resolved = 'lualine_c_normal'
+      local fb = section_fallback[sec]
+      local cand = 'lualine_' .. sec .. suffix
+      if defined_hls[cand] then
+        resolved = cand
+      elseif fb and defined_hls['lualine_' .. fb .. suffix] then
+        resolved = 'lualine_' .. fb .. suffix
+      elseif defined_hls['lualine_' .. sec .. '_normal'] then
+        resolved = 'lualine_' .. sec .. '_normal'
+      elseif fb and defined_hls['lualine_' .. fb .. '_normal'] then
+        resolved = 'lualine_' .. fb .. '_normal'
+      end
+      names[sec] = resolved
+      fmts[sec] = '%#' .. resolved .. '#'
+    end
+    section_hl_name[suffix] = names
+    section_hl_formatted[suffix] = fmts
   end
 end
 
@@ -327,10 +365,18 @@ end
 
 ---@param section string e.g. 'a', 'lua_linha_a', or 'lualine_a'
 ---@param is_focused? boolean
+---@param mode_suffix? string
 ---@return string
-function M.get_section_hl_name(section, is_focused)
-  local sec = section:gsub('^lua_linha_', ''):gsub('^lualine_', '')
-  local suffix = (is_focused == false) and '_inactive' or mode_util.get_mode_suffix()
+function M.get_section_hl_name(section, is_focused, mode_suffix)
+  local sec = #section == 1 and section or section:gsub('^lua_linha_', ''):gsub('^lualine_', '')
+  local suffix = (is_focused == false) and '_inactive' or (mode_suffix or mode_util.get_mode_suffix())
+  local by_suffix = section_hl_name[suffix]
+  if by_suffix then
+    local cached = by_suffix[sec]
+    if cached then
+      return cached
+    end
+  end
   local name = 'lualine_' .. sec .. suffix
   if defined_hls[name] then
     return name
@@ -357,9 +403,20 @@ end
 
 ---@param section string
 ---@param is_focused? boolean
+---@param mode_suffix? string
 ---@return string
-function M.format_highlight(section, is_focused)
-  return '%#' .. M.get_section_hl_name(section, is_focused) .. '#'
+function M.format_highlight(section, is_focused, mode_suffix)
+  if #section == 1 then
+    local suffix = (is_focused == false) and '_inactive' or (mode_suffix or mode_util.get_mode_suffix())
+    local by_suffix = section_hl_formatted[suffix]
+    if by_suffix then
+      local cached = by_suffix[section]
+      if cached then
+        return cached
+      end
+    end
+  end
+  return '%#' .. M.get_section_hl_name(section, is_focused, mode_suffix) .. '#'
 end
 
 ---@param color string|table|function
@@ -374,7 +431,7 @@ function M.create_component_highlight_group(color, tag, options)
   local clean_tag = tostring(tag or 'custom'):gsub('[^%w_]', '_')
 
   if type(color) == 'string' then
-    return { name = color, is_link = true, no_mode = true }
+    return { name = color, formatted = '%#' .. color .. '#', is_link = true, no_mode = true }
   end
 
   if type(color) == 'function' then
@@ -392,6 +449,8 @@ function M.create_component_highlight_group(color, tag, options)
       custom_hl_seq = custom_hl_seq + 1
       base_name = base_name .. '_' .. custom_hl_seq
     end
+    -- Precompute formatted `%#<name>#` per mode to avoid per-draw string concatenation.
+    local formatted = {}
     for _, mode in ipairs(all_modes) do
       local fallback_raw = active_theme and resolve_theme_color(active_theme, mode, sec) or nil
       local fallback_hl
@@ -400,9 +459,11 @@ function M.create_component_highlight_group(color, tag, options)
       elseif type(fallback_raw) == 'table' then
         fallback_hl = fallback_raw
       end
-      M.set_hl(base_name .. '_' .. mode, to_hl_spec(color, fallback_hl))
+      local full = base_name .. '_' .. mode
+      M.set_hl(full, to_hl_spec(color, fallback_hl))
+      formatted['_' .. mode] = '%#' .. full .. '#'
     end
-    return { name = base_name, no_mode = false, section = sec }
+    return { name = base_name, formatted = formatted, no_mode = false, section = sec }
   end
 
   return nil
@@ -410,8 +471,9 @@ end
 
 ---@param hl_handle table|string|nil
 ---@param is_focused? boolean
+---@param mode_suffix? string
 ---@return string
-function M.component_format_highlight(hl_handle, is_focused)
+function M.component_format_highlight(hl_handle, is_focused, mode_suffix)
   if not hl_handle then
     return ''
   end
@@ -426,19 +488,24 @@ function M.component_format_highlight(hl_handle, is_focused)
       return '%#' .. res .. '#'
     elseif type(res) == 'table' then
       hl_handle.last_has_bg = res.bg ~= nil and res.bg ~= '' and res.bg ~= 'NONE' and res.bg ~= 'none'
-      local mode = (is_focused == false) and 'inactive' or mode_util.get_mode_suffix():sub(2)
+      local suffix = (is_focused == false) and '_inactive' or (mode_suffix or mode_util.get_mode_suffix())
+      local mode = suffix:sub(2)
       local fallback_raw = active_theme and resolve_theme_color(active_theme, mode, hl_handle.section) or nil
       local fallback_hl = type(fallback_raw) == 'table' and fallback_raw or nil
-      local hl_name = hl_handle.name .. '_' .. mode
+      local hl_name = hl_handle.name .. suffix
       M.set_hl(hl_name, to_hl_spec(res, fallback_hl))
       return '%#' .. hl_name .. '#'
     end
     return ''
   end
   if hl_handle.no_mode then
-    return '%#' .. hl_handle.name .. '#'
+    return hl_handle.formatted or ('%#' .. hl_handle.name .. '#')
   end
-  local suffix = (is_focused == false) and '_inactive' or mode_util.get_mode_suffix()
+  local suffix = (is_focused == false) and '_inactive' or (mode_suffix or mode_util.get_mode_suffix())
+  local formatted = hl_handle.formatted
+  if formatted then
+    return formatted[suffix] or formatted._normal or ('%#' .. hl_handle.name .. '_normal#')
+  end
   local full = hl_handle.name .. suffix
   if defined_hls[full] then
     return '%#' .. full .. '#'
@@ -446,29 +513,56 @@ function M.component_format_highlight(hl_handle, is_focused)
   return '%#' .. hl_handle.name .. '_normal#'
 end
 
+-- 2-level `[left_hl][right_hl]` cache avoids allocating a composite key string per boundary.
 ---@param left_hl string
 ---@param right_hl string
 ---@return string
 function M.get_transitional_hl(left_hl, right_hl)
-  local key = left_hl .. '_to_' .. right_hl
-  local cached = transitional_cache[key]
-  if cached then
-    return cached
+  local row = transitional_cache[left_hl]
+  if row then
+    local cached = row[right_hl]
+    if cached then
+      return cached
+    end
   end
-  local l = utils.extract_highlight_colors(left_hl) or {}
-  local r = utils.extract_highlight_colors(right_hl) or {}
-  local name = 'lualine_transitional_' .. key
+  local l_bg = utils.extract_highlight_colors(left_hl, 'bg')
+  local r_bg = utils.extract_highlight_colors(right_hl, 'bg')
+  local name = 'lualine_transitional_' .. left_hl .. '_to_' .. right_hl
   ---@type table<string, any>
   local spec = { nocombine = true }
-  if l.bg then
-    spec.fg = l.bg
+  if l_bg then
+    spec.fg = l_bg
   end
-  if r.bg then
-    spec.bg = r.bg
+  if r_bg then
+    spec.bg = r_bg
   end
   M.set_hl(name, spec)
-  transitional_cache[key] = name
+  if not row then
+    row = {}
+    transitional_cache[left_hl] = row
+  end
+  row[right_hl] = name
+  local fmt_row = transitional_fmt_cache[left_hl]
+  if not fmt_row then
+    fmt_row = {}
+    transitional_fmt_cache[left_hl] = fmt_row
+  end
+  fmt_row[right_hl] = '%#' .. name .. '#'
   return name
+end
+
+---@param left_hl string
+---@param right_hl string
+---@return string
+function M.get_transitional_hl_formatted(left_hl, right_hl)
+  local fmt_row = transitional_fmt_cache[left_hl]
+  if fmt_row then
+    local cached = fmt_row[right_hl]
+    if cached then
+      return cached
+    end
+  end
+  return '%#' .. M.get_transitional_hl(left_hl, right_hl) .. '#'
 end
 
 ---@param name string

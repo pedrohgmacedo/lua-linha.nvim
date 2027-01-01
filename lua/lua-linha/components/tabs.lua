@@ -39,7 +39,7 @@ local function tab_label(ctx, opts)
   elseif opts.path == 3 then
     return vim.fn.fnamemodify(ctx.file, ':p:~')
   end
-  return vim.fn.fnamemodify(ctx.file, ':t')
+  return utils.basename(ctx.file)
 end
 
 ---@class lua_linha.TabsComp : lua_linha.Component
@@ -96,30 +96,31 @@ function TabsComp:_render_tab(ctx)
   end
 
   name = utils.apply_padding(name, opts.padding)
-  ctx.len = vim.fn.strchars(name)
+  ctx.len = api.nvim_strwidth(name)
 
   local hl = highlight.component_format_highlight(
     self._tab_hls[ctx.current and 'active' or 'inactive'],
-    ctx.current
+    ctx.current,
+    self._mode_suffix
   )
   local line = hl .. '%' .. ctx.tabnr .. '@LuaLinhaSwitchTab@' .. name .. '%T'
 
   local sec = opts.self.section
   if sec < 'x' and not ctx.first then
-    local sep = (ctx.current or ctx.aftercurrent)
-        and (opts.section_separators.left ~= '' and ('%Z{' .. opts.section_separators.left .. '}') or '')
-      or (opts.component_separators.left or '')
-    if sep ~= '' then
+    local use_sec = ctx.current or ctx.aftercurrent
+    local raw_sep = use_sec and (opts.section_separators.left or '') or (opts.component_separators.left or '')
+    if raw_sep ~= '' then
+      local sep = use_sec and ('%Z{' .. raw_sep .. '}') or raw_sep
       line = sep .. line
-      ctx.len = ctx.len + vim.fn.strchars(sep)
+      ctx.len = ctx.len + api.nvim_strwidth(raw_sep)
     end
   elseif sec >= 'x' and not ctx.last then
-    local sep = (ctx.current or ctx.beforecurrent)
-        and (opts.section_separators.right ~= '' and ('%z{' .. opts.section_separators.right .. '}') or '')
-      or (opts.component_separators.right or '')
-    if sep ~= '' then
+    local use_sec = ctx.current or ctx.beforecurrent
+    local raw_sep = use_sec and (opts.section_separators.right or '') or (opts.component_separators.right or '')
+    if raw_sep ~= '' then
+      local sep = use_sec and ('%z{' .. raw_sep .. '}') or raw_sep
       line = line .. sep
-      ctx.len = ctx.len + vim.fn.strchars(sep)
+      ctx.len = ctx.len + api.nvim_strwidth(raw_sep)
     end
   end
   return line
@@ -185,7 +186,9 @@ function TabsComp:update_status()
     max_len = math.floor(vim.go.columns / 3)
   end
 
-  local rendered = { self:_render_tab(tabs[cur_idx]) }
+  local center = self:_render_tab(tabs[cur_idx])
+  local left_rev = {}
+  local right = {}
   local total_len = tabs[cur_idx].len
   local i = 0
   local before, after
@@ -203,7 +206,7 @@ function TabsComp:update_status()
       if total_len > max_len then
         break
       end
-      table.insert(rendered, 1, s)
+      left_rev[#left_rev + 1] = s
     end
     if after then
       local s = self:_render_tab(after)
@@ -211,7 +214,7 @@ function TabsComp:update_status()
       if total_len > max_len then
         break
       end
-      rendered[#rendered + 1] = s
+      right[#right + 1] = s
     end
   end
 
@@ -219,23 +222,24 @@ function TabsComp:update_status()
     if before then
       before.ellipse = true
       before.first = true
-      table.insert(rendered, 1, self:_render_tab(before))
+      left_rev[#left_rev + 1] = self:_render_tab(before)
     end
     if after then
       after.ellipse = true
       after.last = true
-      rendered[#rendered + 1] = self:_render_tab(after)
+      right[#right + 1] = self:_render_tab(after)
     end
   end
 
-  return table.concat(rendered)
+  return tabline_common.join_around(left_rev, center, right)
 end
 
-function TabsComp:draw(default_hl, is_focused)
+function TabsComp:draw(default_hl, is_focused, mode_suffix)
   self.status = ''
   self.applied_separator = ''
   self.default_hl = default_hl
   self.is_focused = is_focused
+  self._mode_suffix = mode_suffix
   if self.options.cond ~= nil and self.options.cond() ~= true then
     return ''
   end

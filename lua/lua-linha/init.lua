@@ -494,7 +494,11 @@ local function setup_autocmds()
 
     api.nvim_create_autocmd({ 'SessionLoadPost', 'DirChanged', 'VimResized' }, {
       group = augroup,
-      callback = function()
+      callback = function(ev)
+        -- Invalidate branch cache before drawing so DirChanged does 1 fresh draw (not 2).
+        if ev.event == 'DirChanged' and features.branch then
+          components.invalidate_branch_cache()
+        end
         refresh_bars(nil)
       end,
     })
@@ -510,11 +514,16 @@ local function setup_autocmds()
       group = augroup,
       callback = function(ev)
         local buf = (ev.buf and ev.buf ~= 0) and ev.buf or api.nvim_get_current_buf()
+        -- Keep `last_mod` synced across `:write` so the next edit isn't skipped by TextChanged.
+        if ev.event == 'BufWritePost' and api.nvim_buf_is_valid(buf) then
+          last_mod[buf] = vim.bo[buf].modified
+        end
         refresh_bars({ buf = buf })
       end,
     })
 
-    api.nvim_create_autocmd({ 'WinEnter', 'WinLeave' }, {
+    -- `WinLeave` intentionally omitted: always followed by `WinEnter`, which updates both prev and cur.
+    api.nvim_create_autocmd('WinEnter', {
       group = augroup,
       callback = function()
         local curtab = api.nvim_get_current_tabpage()
@@ -529,7 +538,8 @@ local function setup_autocmds()
       end,
     })
 
-    api.nvim_create_autocmd({ 'RecordingEnter', 'InsertLeave' }, {
+    -- `InsertLeave` intentionally omitted: leaving insert always fires `ModeChanged`.
+    api.nvim_create_autocmd('RecordingEnter', {
       group = augroup,
       callback = function()
         refresh_bars({ win = resolve_focused_win() })
@@ -577,6 +587,9 @@ local function setup_autocmds()
       pattern = { 'readonly', 'modifiable', 'modified', 'fileencoding', 'fileformat' },
       callback = function(ev)
         local buf = (ev.buf and ev.buf ~= 0) and ev.buf or api.nvim_get_current_buf()
+        if ev.match == 'modified' and api.nvim_buf_is_valid(buf) then
+          last_mod[buf] = vim.bo[buf].modified
+        end
         refresh_bars({ buf = buf })
       end,
     })
@@ -589,6 +602,29 @@ local function setup_autocmds()
           local wid = math.floor(win)
           last_stl[wid] = nil
           last_wb[wid] = nil
+        end
+      end,
+    })
+
+    api.nvim_create_autocmd({ 'BufDelete', 'BufWipeout' }, {
+      group = augroup,
+      callback = function(ev)
+        last_mod[ev.buf] = nil
+      end,
+    })
+
+    api.nvim_create_autocmd('TabClosed', {
+      group = augroup,
+      callback = function()
+        for tab in pairs(last_focus) do
+          if not api.nvim_tabpage_is_valid(tab) then
+            last_focus[tab] = nil
+          end
+        end
+        for tab in pairs(last_rendered_focus) do
+          if not api.nvim_tabpage_is_valid(tab) then
+            last_rendered_focus[tab] = nil
+          end
         end
       end,
     })
@@ -670,11 +706,29 @@ local function setup_autocmds()
   end
 
   if features.branch and (has_stl or has_wb) then
-    api.nvim_create_autocmd({ 'DirChanged', 'FocusGained', 'ShellCmdPost' }, {
+    local function any_visible_win_needs_git_head()
+      if active_cfg and active_cfg.options.globalstatus then
+        local win = resolve_focused_win()
+        local head = api.nvim_win_is_valid(win) and vim.b[api.nvim_win_get_buf(win)].gitsigns_head or nil
+        return type(head) ~= 'string' or head == ''
+      end
+      for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+        if api.nvim_win_is_valid(win) and not utils.is_floating_win(win) then
+          local head = vim.b[api.nvim_win_get_buf(win)].gitsigns_head
+          if type(head) ~= 'string' or head == '' then
+            return true
+          end
+        end
+      end
+      return false
+    end
+
+    api.nvim_create_autocmd({ 'FocusGained', 'ShellCmdPost' }, {
       group = augroup,
-      callback = function()
+      callback = function(ev)
         components.invalidate_branch_cache()
-        if has_stl then
+        -- On FocusGained, skip redraw if every visible window already uses async `b:gitsigns_head`.
+        if has_stl and (ev.event ~= 'FocusGained' or any_visible_win_needs_git_head()) then
           refresh_statusline(false)
         end
       end,
@@ -698,24 +752,79 @@ local function setup_autocmds()
   end
 
   if has_tal then
-    api.nvim_create_autocmd({
-      'TabNew',
-      'TabClosed',
-      'TabEnter',
-      'TabLeave',
-      'BufAdd',
-      'BufDelete',
-      'BufWipeout',
-      'BufEnter',
-      'BufWinEnter',
-      'BufWritePost',
-      'BufFilePost',
-      'WinEnter',
-      'WinNew',
-      'WinClosed',
-      'FileType',
-      'VimResized',
-    }, {
+    -- Gate tabline autocmds to only the events needed by configured tabline components
+    -- (and omit `TabLeave`, which is always followed by `TabEnter`).
+    local tal_has_tabs = false
+    local tal_has_buffers = false
+    local tal_has_windows = false
+    local tal_has_other = false
+    for _, list in pairs(compiled.tabline) do
+      for i = 1, #list do
+        local name = list[i].options and list[i].options.component_name
+        if name == 'tabs' then
+          tal_has_tabs = true
+        elseif name == 'buffers' then
+          tal_has_buffers = true
+        elseif name == 'windows' then
+          tal_has_windows = true
+        else
+          tal_has_other = true
+        end
+      end
+    end
+
+    local tal_events
+    if tal_has_other then
+      tal_events = {
+        'TabNew',
+        'TabClosed',
+        'TabEnter',
+        'BufAdd',
+        'BufDelete',
+        'BufWipeout',
+        'BufEnter',
+        'BufWinEnter',
+        'BufWritePost',
+        'BufFilePost',
+        'WinEnter',
+        'WinNew',
+        'WinClosed',
+        'FileType',
+        'VimResized',
+      }
+    else
+      local ev_set = {
+        BufEnter = true,
+        BufWinEnter = true,
+        BufWritePost = true,
+        BufFilePost = true,
+        FileType = true,
+        VimResized = true,
+      }
+      if tal_has_tabs then
+        ev_set.TabNew = true
+        ev_set.TabClosed = true
+        ev_set.TabEnter = true
+        ev_set.WinEnter = true
+      end
+      if tal_has_buffers then
+        ev_set.BufAdd = true
+        ev_set.BufDelete = true
+        ev_set.BufWipeout = true
+      end
+      if tal_has_windows then
+        ev_set.WinEnter = true
+        ev_set.WinNew = true
+        ev_set.WinClosed = true
+        ev_set.TabEnter = true
+      end
+      tal_events = {}
+      for ev_name in pairs(ev_set) do
+        tal_events[#tal_events + 1] = ev_name
+      end
+    end
+
+    api.nvim_create_autocmd(tal_events, {
       group = augroup,
       callback = function()
         refresh_tabline(false)

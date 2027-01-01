@@ -42,6 +42,39 @@ function M.ensure_tab_commands()
   ]])
 end
 
+-- Uses `vim.uv.fs_stat` instead of `vim.fn.isdirectory` and is cached on `ctx.is_dir`
+-- so `buf_display_name` and `buf_icon` share a single stat per visible buffer.
+---@param path string
+---@return boolean
+function M.is_dir(path)
+  if path == '' then
+    return false
+  end
+  local st = vim.uv.fs_stat(path)
+  return st ~= nil and st.type == 'directory'
+end
+
+-- O(k) merge around the active item, replacing O(k^2) `table.insert(t, 1, s)` prepends.
+---@param left_rev string[]
+---@param center string
+---@param right string[]
+---@return string
+function M.join_around(left_rev, center, right)
+  local out = {}
+  local n = 0
+  for i = #left_rev, 1, -1 do
+    n = n + 1
+    out[n] = left_rev[i]
+  end
+  n = n + 1
+  out[n] = center
+  for i = 1, #right do
+    n = n + 1
+    out[n] = right[i]
+  end
+  return table.concat(out)
+end
+
 ---@param ctx table
 ---@param opts table
 ---@return string
@@ -53,20 +86,24 @@ function M.buf_display_name(ctx, opts)
   elseif ctx.buftype == 'terminal' then
     local first = ctx.file:match('^[^ ]*')
     local m = first and first:match('term:.*:(%a+)')
-    return m or vim.fn.fnamemodify(vim.env.SHELL or 'sh', ':t')
+    return m or utils.basename(vim.env.SHELL or 'sh')
   elseif ctx.file == '' then
     return '[No Name]'
-  elseif vim.fn.isdirectory(ctx.file) == 1 then
+  end
+  if ctx.is_dir == nil then
+    ctx.is_dir = M.is_dir(ctx.file)
+  end
+  if ctx.is_dir then
     return vim.fn.fnamemodify(ctx.file, ':p:h:t') .. utils.path_sep
   end
   local name
   if opts.show_filename_only then
-    name = vim.fn.fnamemodify(ctx.file, ':t')
+    name = utils.basename(ctx.file)
   else
     name = vim.fn.pathshorten(vim.fn.fnamemodify(ctx.file, ':~:.'))
   end
   if opts.hide_filename_extension then
-    name = vim.fn.fnamemodify(name, ':r')
+    name = name:match('^(.+)%.[^.]+$') or name
   end
   return name
 end

@@ -709,8 +709,8 @@ test('lazy modules, DiagnosticChanged/LspProgress gating, surgical split redraws
 
   draw_calls = 0
   api.nvim_set_current_win(w2)
-  -- WinLeave + WinEnter touch only prev+new windows (never untouched 3rd split)
-  assert_eq(draw_calls <= 3, true, 'WinEnter with 3 splits avoids full-tabpage redraws')
+  -- WinEnter touches only prev+new windows (never untouched 3rd split, no redundant WinLeave draw)
+  assert_eq(draw_calls, 2, 'WinEnter with 3 splits redraws only prev + new window')
   assert_match(eval_stl(vim.wo[w2].statusline).str, 'NORMAL', 'new focused split has active statusline')
   if eval_stl(vim.wo[w1].statusline).str:find('NORMAL', 1, true) then
     error('previous split should have switched to inactive statusline')
@@ -718,6 +718,49 @@ test('lazy modules, DiagnosticChanged/LspProgress gating, surgical split redraws
 
   sec.draw_bar = orig_draw
   vim.cmd('only')
+end)
+
+-- 19. Modified indicator stays in sync across :write (last_mod) and DirChanged/InsertLeave don't double-draw
+test('modified indicator updates after write and DirChanged/InsertLeave avoid duplicate draws', function()
+  local sec = require('lua-linha.section')
+  local tmp = '/tmp/lua_linha_test_mod_' .. vim.fn.getpid() .. '.txt'
+  require('lualine').setup({
+    options = { globalstatus = true, section_separators = '', component_separators = '' },
+    sections = { lualine_a = { 'mode' }, lualine_b = { 'branch' }, lualine_c = { 'filename' } },
+  })
+  vim.cmd('edit ' .. tmp)
+  vim.bo.modified = true
+  api.nvim_exec_autocmds('TextChangedI', { buffer = 0, modeline = false })
+  assert_match(eval_stl(vim.go.statusline).str, '%[%+%]', '[+] shown on first edit')
+
+  vim.cmd('silent write')
+  if eval_stl(vim.go.statusline).str:find('[+]', 1, true) then
+    error('[+] should clear after :write')
+  end
+
+  vim.bo.modified = true
+  api.nvim_exec_autocmds('TextChangedI', { buffer = 0, modeline = false })
+  assert_match(eval_stl(vim.go.statusline).str, '%[%+%]', '[+] shown again on edit after :write')
+  vim.bo.modified = false
+  vim.fn.delete(tmp)
+
+  local orig_draw = sec.draw_bar
+  local draw_calls = 0
+  sec.draw_bar = function(...)
+    draw_calls = draw_calls + 1
+    return orig_draw(...)
+  end
+
+  draw_calls = 0
+  api.nvim_exec_autocmds('DirChanged', { modeline = false })
+  assert_eq(draw_calls, 1, 'DirChanged with branch draws once')
+
+  draw_calls = 0
+  api.nvim_exec_autocmds('ModeChanged', { modeline = false })
+  api.nvim_exec_autocmds('InsertLeave', { modeline = false })
+  assert_eq(draw_calls, 1, 'ModeChanged + InsertLeave draws once')
+
+  sec.draw_bar = orig_draw
 end)
 
 io.write(string.format('\nResult: %d passed, %d failed\n', passed, failed))

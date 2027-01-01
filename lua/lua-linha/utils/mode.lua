@@ -59,16 +59,23 @@ M.suffix_map = {
   ['TERMINAL'] = '_terminal',
 }
 
+-- Direct raw-mode -> highlight-suffix map (1-hop lookup, no intermediate display name).
+M.code_suffix_map = {} ---@type table<string, string>
+for code, name in pairs(M.map) do
+  M.code_suffix_map[code] = M.suffix_map[name] or '_normal'
+end
+
 ---@return string
 function M.get_mode()
   local code = api.nvim_get_mode().mode
   return M.map[code] or code
 end
 
+---@param code? string
 ---@return string
-function M.get_mode_suffix()
-  local name = M.get_mode()
-  return M.suffix_map[name] or '_normal'
+function M.get_mode_suffix(code)
+  code = code or api.nvim_get_mode().mode
+  return M.code_suffix_map[code] or '_normal'
 end
 
 ---@return boolean

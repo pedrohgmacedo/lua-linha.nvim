@@ -14,6 +14,7 @@ local utils = require('lua-linha.utils.utils')
 ---@field strip_previous_separator? boolean
 ---@field _hl_gen integer
 ---@field _icon_hl? table
+---@field _mode_suffix? string
 ---@overload fun(options?: table): lua_linha.Component
 local Component = {}
 Component.__index = Component
@@ -97,11 +98,11 @@ function Component:format_hl(hl_handle, is_focused)
   if is_focused == nil then
     is_focused = self.is_focused
   end
-  return highlight.component_format_highlight(hl_handle, is_focused)
+  return highlight.component_format_highlight(hl_handle, is_focused, self._mode_suffix)
 end
 
 function Component:get_default_hl()
-  return self.default_hl or highlight.format_highlight(self.options.self.section, self.is_focused)
+  return self.default_hl or highlight.format_highlight(self.options.self.section, self.is_focused, self._mode_suffix)
 end
 
 function Component:update_status(_)
@@ -194,11 +195,12 @@ function Component:strip_separator()
   return self.status
 end
 
-function Component:draw(default_hl, is_focused)
+function Component:draw(default_hl, is_focused, mode_suffix)
   self.status = ''
   self.applied_separator = ''
   self.default_hl = default_hl
   self.is_focused = is_focused
+  self._mode_suffix = mode_suffix
   self:_sync_hls()
 
   if self.options.cond ~= nil and self.options.cond() ~= true then

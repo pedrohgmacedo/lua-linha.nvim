@@ -1,5 +1,6 @@
 --- Section and full statusline/tabline/winbar rendering.
 local highlight = require('lua-linha.highlight')
+local mode_util = require('lua-linha.utils.mode')
 
 local M = {}
 
@@ -9,17 +10,18 @@ local section_order = { 'a', 'b', 'c', 'x', 'y', 'z' }
 ---@param section_letter string
 ---@param is_focused boolean
 ---@param global_opts table
+---@param mode_suffix? string
 ---@return string
-function M.draw_section(comps, section_letter, is_focused, global_opts)
+function M.draw_section(comps, section_letter, is_focused, global_opts, mode_suffix)
   if not comps or #comps == 0 then
     return ''
   end
 
-  local default_hl = highlight.format_highlight(section_letter, is_focused)
+  local default_hl = highlight.format_highlight(section_letter, is_focused, mode_suffix)
   local parts = {}
 
   for i = 1, #comps do
-    parts[i] = comps[i]:draw(default_hl, is_focused)
+    parts[i] = comps[i]:draw(default_hl, is_focused, mode_suffix)
   end
 
   local last_found = false
@@ -75,8 +77,13 @@ function M.draw_section(comps, section_letter, is_focused, global_opts)
     end
   end
 
-  local _, z_end = body:find('^%%z{.-}')
-  local starts_with_hl = z_end and body:find('^%%#', z_end + 1) or body:find('^%%#')
+  local starts_with_hl
+  if body:sub(1, 3) == '%z{' then
+    local z_end = body:find('}', 4, true)
+    starts_with_hl = z_end ~= nil and body:sub(z_end + 1, z_end + 2) == '%#'
+  else
+    starts_with_hl = body:sub(1, 2) == '%#'
+  end
   if starts_with_hl then
     return left_sep .. body
   end
@@ -85,38 +92,91 @@ end
 
 -- Compat: `%z{}` / `%Z{}` deferred separator tokens resolve powerline/bubble transitions
 -- between adjacent section/component highlights after concatenation (short-circuits when unused).
+-- Uses plain `string.find(..., true)` instead of Lua patterns/`gmatch` (NYI in LuaJIT) so
+-- powerline resolution stays JIT-compiled and avoids aborting the draw trace.
 local function resolve_transitions(str, fill_hl)
-  if not str:find('%%[Zz]{') then
+  local next_Z = str:find('%Z{', 1, true)
+  local next_z = str:find('%z{', 1, true)
+  if not next_Z and not next_z then
     return str
   end
 
-  local fill_name = fill_hl:match('^%%#(.-)#$') or 'lualine_c_normal'
+  local fill_name = (fill_hl:sub(1, 2) == '%#' and fill_hl:sub(-1) == '#') and fill_hl:sub(3, -2) or 'lualine_c_normal'
   local result = {}
+  local rlen = 0
   local cur_hl = fill_name
   local pos = 1
   local len = #str
 
   while pos <= len do
-    local s, e, kind, sep = str:find('%%([Zz]){(.-)}', pos)
-    if not s then
-      result[#result + 1] = str:sub(pos)
+    local s, is_Z
+    if next_Z and (not next_z or next_Z < next_z) then
+      s = next_Z
+      is_Z = true
+    elseif next_z then
+      s = next_z
+      is_Z = false
+    else
+      rlen = rlen + 1
+      result[rlen] = str:sub(pos)
       break
     end
 
-    local chunk = str:sub(pos, s - 1)
-    if #chunk > 0 then
-      result[#result + 1] = chunk
-      for hl_name in chunk:gmatch('%%#(.-)#') do
-        cur_hl = hl_name
+    local e = str:find('}', s + 3, true)
+    if not e then
+      rlen = rlen + 1
+      result[rlen] = str:sub(pos)
+      break
+    end
+
+    if s > pos then
+      rlen = rlen + 1
+      result[rlen] = str:sub(pos, s - 1)
+      ---@type number?
+      local last_hs = nil
+      ---@type number?
+      local last_he = nil
+      local scan = pos
+      while scan < s do
+        local h = str:find('%#', scan, true)
+        if not h or h >= s then
+          break
+        end
+        local he = str:find('#', h + 2, true)
+        if not he or he >= s then
+          break
+        end
+        last_hs = h + 2
+        last_he = he - 1
+        scan = he + 1
+      end
+      if last_hs and last_he then
+        cur_hl = str:sub(last_hs, last_he)
       end
     end
 
-    local next_hl = str:match('^%%#(.-)#', e + 1) or fill_name
-    local trans_hl = kind == 'Z'
-        and highlight.get_transitional_hl(cur_hl, next_hl)
-      or highlight.get_transitional_hl(next_hl, cur_hl)
-    result[#result + 1] = '%#' .. trans_hl .. '#' .. sep
+    local next_hl = fill_name
+    if str:sub(e + 1, e + 2) == '%#' then
+      local ne = str:find('#', e + 3, true)
+      if ne then
+        next_hl = str:sub(e + 3, ne - 1)
+      end
+    end
+
+    local trans_fmt = is_Z
+        and highlight.get_transitional_hl_formatted(cur_hl, next_hl)
+      or highlight.get_transitional_hl_formatted(next_hl, cur_hl)
+    rlen = rlen + 1
+    result[rlen] = trans_fmt
+    rlen = rlen + 1
+    result[rlen] = str:sub(s + 3, e - 1)
+
     pos = e + 1
+    if is_Z then
+      next_Z = str:find('%Z{', pos, true)
+    else
+      next_z = str:find('%z{', pos, true)
+    end
   end
 
   return table.concat(result)
@@ -129,12 +189,15 @@ end
 ---@param is_winbar? boolean
 ---@return string
 function M.draw_bar(sections, is_focused, global_opts, is_winbar)
+  -- Resolve mode suffix once per bar instead of calling `nvim_get_mode()` per section/component.
+  local mode_suffix = is_focused and mode_util.get_mode_suffix() or '_inactive'
   local rendered = {}
-  for _, letter in ipairs(section_order) do
-    rendered[letter] = M.draw_section(sections[letter], letter, is_focused, global_opts)
+  for i = 1, #section_order do
+    local letter = section_order[i]
+    rendered[letter] = M.draw_section(sections[letter], letter, is_focused, global_opts, mode_suffix)
   end
 
-  local fill_hl = highlight.format_highlight('c', is_focused)
+  local fill_hl = highlight.format_highlight('c', is_focused, mode_suffix)
   local left_parts = {}
   local right_parts = {}
 

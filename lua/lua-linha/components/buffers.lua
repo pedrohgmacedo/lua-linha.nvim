@@ -27,14 +27,17 @@ local function buf_icon(ctx, opts)
   if not opts.icons_enabled then
     return ''
   end
-  if ctx.file ~= '' and vim.fn.isdirectory(ctx.file) == 1 then
+  if ctx.is_dir == nil then
+    ctx.is_dir = tabline_common.is_dir(ctx.file)
+  end
+  if ctx.is_dir then
     return (opts.symbols.directory or '') .. ' '
   end
-  local ok, devicons = pcall(require, 'nvim-web-devicons')
-  if not ok or not devicons then
+  local devicons = utils.get_devicons()
+  if not devicons then
     return ''
   end
-  local icon = devicons.get_icon(vim.fn.fnamemodify(ctx.file, ':t'))
+  local icon = devicons.get_icon(utils.basename(ctx.file))
   if not icon then
     icon = devicons.get_icon_by_filetype(ctx.filetype)
   end
@@ -78,6 +81,17 @@ function BuffersComp:_render_buf(ctx)
   if ctx.ellipse then
     name = '...'
   else
+    -- Populate buffer metadata lazily only for visible items that fit in `max_length`
+    -- (keeps cost O(visible) instead of O(all listed buffers) in large sessions).
+    if ctx.file == nil then
+      ---@type integer
+      local b = ctx.bufnr
+      local bo = vim.bo[b]
+      ctx.file = api.nvim_buf_get_name(b)
+      ctx.filetype = bo.filetype
+      ctx.buftype = bo.buftype
+      ctx.modified = opts.show_modified_status and bo.modified or false
+    end
     local alt = ctx.alternate and (opts.symbols.alternate_file or '#') or ''
     local mod = ctx.modified and (opts.symbols.modified or '') or ''
     local disp = utils.stl_escape(tabline_common.buf_display_name(ctx, opts))
@@ -98,29 +112,32 @@ function BuffersComp:_render_buf(ctx)
     end
   end
   name = utils.apply_padding(name, opts.padding)
-  ctx.len = vim.fn.strchars(name)
+  -- Use C-backed `nvim_strwidth` on raw text/separators (avoids `vim.fn.strchars` bridge
+  -- and avoids counting `%Z{}` wrapper syntax toward `max_length`).
+  ctx.len = api.nvim_strwidth(name)
 
   local hl = highlight.component_format_highlight(
     self._buf_hls[ctx.current and 'active' or 'inactive'],
-    ctx.current
+    ctx.current,
+    self._mode_suffix
   )
   local line = hl .. '%' .. ctx.bufnr .. '@LuaLinhaSwitchBuf@' .. name .. '%T'
   local sec = opts.self.section
   if sec < 'x' and not ctx.first then
-    local sep = (ctx.current or ctx.aftercurrent)
-        and (opts.section_separators.left ~= '' and ('%Z{' .. opts.section_separators.left .. '}') or '')
-      or (opts.component_separators.left or '')
-    if sep ~= '' then
+    local use_sec = ctx.current or ctx.aftercurrent
+    local raw_sep = use_sec and (opts.section_separators.left or '') or (opts.component_separators.left or '')
+    if raw_sep ~= '' then
+      local sep = use_sec and ('%Z{' .. raw_sep .. '}') or raw_sep
       line = sep .. line
-      ctx.len = ctx.len + vim.fn.strchars(sep)
+      ctx.len = ctx.len + api.nvim_strwidth(raw_sep)
     end
   elseif sec >= 'x' and not ctx.last then
-    local sep = (ctx.current or ctx.beforecurrent)
-        and (opts.section_separators.right ~= '' and ('%z{' .. opts.section_separators.right .. '}') or '')
-      or (opts.component_separators.right or '')
-    if sep ~= '' then
+    local use_sec = ctx.current or ctx.beforecurrent
+    local raw_sep = use_sec and (opts.section_separators.right or '') or (opts.component_separators.right or '')
+    if raw_sep ~= '' then
+      local sep = use_sec and ('%z{' .. raw_sep .. '}') or raw_sep
       line = line .. sep
-      ctx.len = ctx.len + vim.fn.strchars(sep)
+      ctx.len = ctx.len + api.nvim_strwidth(raw_sep)
     end
   end
   return line
@@ -135,23 +152,21 @@ function BuffersComp:update_status()
   local alt = vim.fn.bufnr('#')
   local bufs = {}
   local cur_idx = 1
-  for _, b in ipairs(api.nvim_list_bufs()) do
+  local all_bufs = api.nvim_list_bufs()
+  for i = 1, #all_bufs do
+    local b = all_bufs[i]
     if api.nvim_buf_is_loaded(b) and vim.bo[b].buflisted then
       local idx = #bufs + 1
-      local ctx = {
-        bufnr = b,
-        buf_index = idx,
-        file = api.nvim_buf_get_name(b),
-        filetype = vim.bo[b].filetype,
-        buftype = vim.bo[b].buftype,
-        modified = opts.show_modified_status and vim.bo[b].modified or false,
-        current = (b == cur),
-        alternate = (b == alt and b ~= cur),
-      }
-      if ctx.current then
+      local is_cur = (b == cur)
+      if is_cur then
         cur_idx = idx
       end
-      bufs[idx] = ctx
+      bufs[idx] = {
+        bufnr = b,
+        buf_index = idx,
+        current = is_cur,
+        alternate = (b == alt and not is_cur),
+      }
     end
   end
   if #bufs == 0 then
@@ -174,7 +189,9 @@ function BuffersComp:update_status()
     max_len = math.floor(vim.go.columns * 2 / 3)
   end
 
-  local rendered = { self:_render_buf(bufs[cur_idx]) }
+  local center = self:_render_buf(bufs[cur_idx])
+  local left_rev = {}
+  local right = {}
   local total_len = bufs[cur_idx].len
   local i = 0
   local before, after
@@ -191,7 +208,7 @@ function BuffersComp:update_status()
       if total_len > max_len then
         break
       end
-      table.insert(rendered, 1, s)
+      left_rev[#left_rev + 1] = s
     end
     if after then
       local s = self:_render_buf(after)
@@ -199,29 +216,30 @@ function BuffersComp:update_status()
       if total_len > max_len then
         break
       end
-      rendered[#rendered + 1] = s
+      right[#right + 1] = s
     end
   end
   if total_len > max_len then
     if before then
       before.ellipse = true
       before.first = true
-      table.insert(rendered, 1, self:_render_buf(before))
+      left_rev[#left_rev + 1] = self:_render_buf(before)
     end
     if after then
       after.ellipse = true
       after.last = true
-      rendered[#rendered + 1] = self:_render_buf(after)
+      right[#right + 1] = self:_render_buf(after)
     end
   end
-  return table.concat(rendered)
+  return tabline_common.join_around(left_rev, center, right)
 end
 
-function BuffersComp:draw(default_hl, is_focused)
+function BuffersComp:draw(default_hl, is_focused, mode_suffix)
   self.status = ''
   self.applied_separator = ''
   self.default_hl = default_hl
   self.is_focused = is_focused
+  self._mode_suffix = mode_suffix
   if self.options.cond ~= nil and self.options.cond() ~= true then
     return ''
   end

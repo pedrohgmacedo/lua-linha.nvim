@@ -5,6 +5,48 @@ local M = {}
 
 M.path_sep = package.config:sub(1, 1)
 
+local devicons_tried = false
+
+-- Fast path via `package.loaded` + one-shot `pcall(require)`: avoids repeated
+-- runtimepath scans when devicons is absent, while still picking it up if lazy-loaded later.
+---@return table?
+function M.get_devicons()
+  local mod = package.loaded['nvim-web-devicons']
+  if type(mod) == 'table' then
+    return mod
+  end
+  if devicons_tried then
+    return nil
+  end
+  devicons_tried = true
+  local ok, loaded = pcall(require, 'nvim-web-devicons')
+  if ok and type(loaded) == 'table' then
+    return loaded
+  end
+  return nil
+end
+
+-- Reverse byte scan instead of `:match()` (NYI in LuaJIT, aborts traces) or `vim.fn.expand`.
+---@param path string
+---@return string
+function M.basename(path)
+  local len = #path
+  if len == 0 then
+    return ''
+  end
+  local last = path:byte(len)
+  if last == 47 or last == 92 then
+    return ''
+  end
+  for i = len - 1, 1, -1 do
+    local b = path:byte(i)
+    if b == 47 or b == 92 then
+      return path:sub(i + 1)
+    end
+  end
+  return path
+end
+
 ---@param str any
 ---@return string
 function M.stl_escape(str)
@@ -35,7 +77,14 @@ function M.extract_highlight_colors(color_group, scope)
   if not ok or type(hl) ~= 'table' or next(hl) == nil then
     return nil
   end
-  local res = {
+  if scope then
+    -- Fast path: avoid allocating the full 11-field table and 3x int_to_hex for single-field lookups.
+    if scope == 'fg' or scope == 'bg' or scope == 'sp' then
+      return M.int_to_hex(hl[scope])
+    end
+    return hl[scope]
+  end
+  return {
     fg = M.int_to_hex(hl.fg),
     bg = M.int_to_hex(hl.bg),
     sp = M.int_to_hex(hl.sp),
@@ -48,10 +97,6 @@ function M.extract_highlight_colors(color_group, scope)
     strikethrough = hl.strikethrough,
     reverse = hl.reverse,
   }
-  if scope then
-    return res[scope]
-  end
-  return res
 end
 
 --- Compat: used by third-party components (e.g. nvim-navic, overseer.nvim) and built-in diff highlights.

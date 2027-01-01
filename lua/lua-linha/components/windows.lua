@@ -23,12 +23,24 @@ local windows_defaults = {
 }
 
 ---@class lua_linha.WindowsComp : lua_linha.Component
+---@field _disabled_buftypes_set table<string, boolean?>
+---@field _display_opts table
 local WindowsComp = Component:extend()
 
 function WindowsComp:init(options)
   tabline_common.ensure_tab_commands()
   WindowsComp.super.init(self, options)
   self.options = vim.tbl_deep_extend('keep', self.options, windows_defaults)
+  local disabled = {}
+  for _, bt in ipairs(self.options.disabled_buftypes or {}) do
+    disabled[bt] = true
+  end
+  self._disabled_buftypes_set = disabled
+  self._display_opts = {
+    filetype_names = self.options.filetype_names,
+    show_filename_only = true,
+    hide_filename_extension = false,
+  }
   self:_build_win_hls()
 end
 
@@ -59,11 +71,7 @@ function WindowsComp:_render_win(ctx)
   if ctx.ellipse then
     name = '...'
   else
-    local disp = utils.stl_escape(tabline_common.buf_display_name(ctx, {
-      filetype_names = opts.filetype_names,
-      show_filename_only = true,
-      hide_filename_extension = false,
-    }))
+    local disp = utils.stl_escape(tabline_common.buf_display_name(ctx, self._display_opts))
     if opts.fmt then
       disp = opts.fmt(disp, ctx) or ''
     end
@@ -77,29 +85,30 @@ function WindowsComp:_render_win(ctx)
     end
   end
   name = utils.apply_padding(name, opts.padding)
-  ctx.len = vim.fn.strchars(name)
+  ctx.len = api.nvim_strwidth(name)
 
   local hl = highlight.component_format_highlight(
     self._win_hls[ctx.current and 'active' or 'inactive'],
-    ctx.current
+    ctx.current,
+    self._mode_suffix
   )
   local line = hl .. '%' .. ctx.winid .. '@LuaLinhaSwitchWin@' .. name .. '%T'
   local sec = opts.self.section
   if sec < 'x' and not ctx.first then
-    local sep = (ctx.current or ctx.aftercurrent)
-        and (opts.section_separators.left ~= '' and ('%Z{' .. opts.section_separators.left .. '}') or '')
-      or (opts.component_separators.left or '')
-    if sep ~= '' then
+    local use_sec = ctx.current or ctx.aftercurrent
+    local raw_sep = use_sec and (opts.section_separators.left or '') or (opts.component_separators.left or '')
+    if raw_sep ~= '' then
+      local sep = use_sec and ('%Z{' .. raw_sep .. '}') or raw_sep
       line = sep .. line
-      ctx.len = ctx.len + vim.fn.strchars(sep)
+      ctx.len = ctx.len + api.nvim_strwidth(raw_sep)
     end
   elseif sec >= 'x' and not ctx.last then
-    local sep = (ctx.current or ctx.beforecurrent)
-        and (opts.section_separators.right ~= '' and ('%z{' .. opts.section_separators.right .. '}') or '')
-      or (opts.component_separators.right or '')
-    if sep ~= '' then
+    local use_sec = ctx.current or ctx.beforecurrent
+    local raw_sep = use_sec and (opts.section_separators.right or '') or (opts.component_separators.right or '')
+    if raw_sep ~= '' then
+      local sep = use_sec and ('%z{' .. raw_sep .. '}') or raw_sep
       line = line .. sep
-      ctx.len = ctx.len + vim.fn.strchars(sep)
+      ctx.len = ctx.len + api.nvim_strwidth(raw_sep)
     end
   end
   return line
@@ -116,17 +125,18 @@ function WindowsComp:update_status()
   for _, winid in ipairs(api.nvim_tabpage_list_wins(0)) do
     if api.nvim_win_is_valid(winid) and not utils.is_floating_win(winid) then
       local b = api.nvim_win_get_buf(winid)
-      local bt = vim.bo[b].buftype
-      if not vim.tbl_contains(opts.disabled_buftypes or {}, bt) then
+      local bo = vim.bo[b]
+      local bt = bo.buftype
+      if not self._disabled_buftypes_set[bt] then
         local idx = #wins + 1
         local ctx = {
           winid = winid,
           winnr = idx,
           bufnr = b,
           file = api.nvim_buf_get_name(b),
-          filetype = vim.bo[b].filetype,
+          filetype = bo.filetype,
           buftype = bt,
-          modified = opts.show_modified_status and vim.bo[b].modified or false,
+          modified = opts.show_modified_status and bo.modified or false,
           current = (winid == cur_win),
         }
         if ctx.current then
@@ -156,7 +166,9 @@ function WindowsComp:update_status()
     max_len = math.floor(vim.go.columns * 2 / 3)
   end
 
-  local rendered = { self:_render_win(wins[cur_idx]) }
+  local center = self:_render_win(wins[cur_idx])
+  local left_rev = {}
+  local right = {}
   local total_len = wins[cur_idx].len
   local i = 0
   local before, after
@@ -173,7 +185,7 @@ function WindowsComp:update_status()
       if total_len > max_len then
         break
       end
-      table.insert(rendered, 1, s)
+      left_rev[#left_rev + 1] = s
     end
     if after then
       local s = self:_render_win(after)
@@ -181,29 +193,30 @@ function WindowsComp:update_status()
       if total_len > max_len then
         break
       end
-      rendered[#rendered + 1] = s
+      right[#right + 1] = s
     end
   end
   if total_len > max_len then
     if before then
       before.ellipse = true
       before.first = true
-      table.insert(rendered, 1, self:_render_win(before))
+      left_rev[#left_rev + 1] = self:_render_win(before)
     end
     if after then
       after.ellipse = true
       after.last = true
-      rendered[#rendered + 1] = self:_render_win(after)
+      right[#right + 1] = self:_render_win(after)
     end
   end
-  return table.concat(rendered)
+  return tabline_common.join_around(left_rev, center, right)
 end
 
-function WindowsComp:draw(default_hl, is_focused)
+function WindowsComp:draw(default_hl, is_focused, mode_suffix)
   self.status = ''
   self.applied_separator = ''
   self.default_hl = default_hl
   self.is_focused = is_focused
+  self._mode_suffix = mode_suffix
   if self.options.cond ~= nil and self.options.cond() ~= true then
     return ''
   end
